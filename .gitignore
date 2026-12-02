@@ -143,3 +143,5 @@ vite.config.ts.timestamp-*
 .vite/
 
 frida-test-report.json
+
+.DS_Store
