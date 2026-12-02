@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Download and setup frida-server
-FRIDA_VERSION=$(frida --version) && echo "Frida version: $FRIDA_VERSION" && wget "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz" && unxz "frida-server-${FRIDA_VERSION}-android-x86_64.xz" && adb push "frida-server-${FRIDA_VERSION}-android-x86_64" /data/local/tmp/frida-server
+# Download and setup frida-server matching the installed Node frida version
+FRIDA_VERSION=$(node -p "require('./node_modules/frida/package.json').version")
+echo "Frida version: $FRIDA_VERSION"
+wget "https://github.com/frida/frida/releases/download/${FRIDA_VERSION}/frida-server-${FRIDA_VERSION}-android-x86_64.xz"
+unxz "frida-server-${FRIDA_VERSION}-android-x86_64.xz"
+adb push "frida-server-${FRIDA_VERSION}-android-x86_64" /data/local/tmp/frida-server
 adb shell "chmod 755 /data/local/tmp/frida-server"
 
 # Start frida-server in background

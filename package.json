@@ -50,25 +50,31 @@
     "watch": "tsc -b --watch",
     "clean": "tsc -b --clean && rimraf dist",
     "test:unit": "jest",
-    "test:integration:android": "npm run build && npx frida-test -U -f 'com.google.android.dialer' ./tests/integration/",
+    "test:integration:android": "npm run build && npx frida-test -U -f 'com.android.settings' ./tests/integration/",
     "prepublishOnly": "npm run clean && npm run build && npm run test:unit && npm run test:integration:android"
   },
   "dependencies": {
-    "chalk": "^6.0.0",
-    "frida-compile": "^19.0.5"
+    "chalk": "^6.0.1",
+    "frida": "^17.30.0",
+    "frida-compile": "^19.1.0"
   },
   "devDependencies": {
     "@jest/globals": "^30.5.2",
-    "@swc/core": "^1.16.2",
+    "@swc/core": "^1.16.22",
     "@swc/jest": "^0.2.39",
-    "@types/frida-gum": "^19.10.0",
-    "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.2",
+    "@types/frida-gum": "^19.13.0",
+    "@types/node": "^26.6.11",
     "jest": "^30.5.2",
-    "rimraf": "^6.1.3",
+    "rimraf": "^6.1.4",
     "typescript": "^7.0.2"
   },
+  "overrides": {
+    "glob": "^14.0.7",
+    "minimatch": "^11.0.10"
+  },
   "allowScripts": {
-    "frida@17.18.0": true
+    "@parcel/watcher": false,
+    "@swc/core": false,
+    "frida@17.30.0": true
   }
 }

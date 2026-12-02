@@ -48,7 +48,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Setup Node.ks
+      - name: Setup Node.js
         uses: ./.github/actions/setup-node
 
       - name: Setup Python and Frida
@@ -63,7 +63,6 @@ jobs:
       - name: Install frida-test
         run: |
           pkg=$(readlink -f frida-test/*.tgz)
-          npm install -g "$pkg"
           npm install -g --allow-scripts=frida "$pkg"
 
       - name: Setup Android emulator environment
