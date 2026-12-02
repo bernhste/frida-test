@@ -1,0 +1,46 @@
+# AGENTS.md
+
+`frida-test` is a Jest-inspired BDD unit and integration testing framework for Frida agents. It bundles TypeScript test suites (`*.test.ts`) together with an in-process test runtime via `frida-compile`, injects the bundle into a target process over Frida, and streams results back to the Node.js host CLI.
+
+## Architecture & Runtime Boundaries
+
+The codebase is split into two distinct runtimes with strict boundaries:
+
+1. **Host CLI & Runner (`src/host/`, `bin/`)**
+   - Runs on **Node.js (`>=24`, ESM)**.
+   - Compiled by `tsc -b` (`npm run build`) into `dist/host/`.
+   - Responsibilities: CLI argument parsing (`cli-frida-test.ts`, `cli-frida-test-compiler.ts`), recursive `*.test.ts` discovery (`collector.ts`), temporary `frida-compile` bundling under `.frida-test-cache/` (`bundler.ts`), Frida device/target resolution (`device.ts`, `target.ts`), script lifecycle & RPC execution (`runner.ts`), and console/summary/JSON reporting (`reporter/`).
+
+2. **In-Process Agent Runtime (`src/agent-runtime/`)**
+   - Runs **inside the instrumented target process** on Frida's GumJS runtime (not Node.js).
+   - **Never import `node:*` built-ins or Node-only packages** in `src/agent-runtime/`. Only standard ES2024 features and Frida Gum globals (`send`, `rpc.exports`, `Process`, `Memory`, `Module`, `Interceptor`, `Java`, `ObjC`, etc.) are available at runtime.
+   - Shipped as raw `.ts` / `.d.ts` source in the npm package (`"files"` in `package.json`) and **excluded from `tsconfig.json`**. `npm run build` does **not** compile or typecheck `src/agent-runtime/`; it is compiled by `frida-compile` when bundling test suites.
+   - Preserve the `/// IMPORT TESTS SUITES ///` marker in `src/agent-runtime/agentRuntime.ts` — `src/host/bundler.ts` replaces it with static imports for each collected test file.
+
+3. **Host-Agent Wire Protocol (`src/host/protocol.ts`)**
+   - Shared contract between `src/host/` and `src/agent-runtime/` (imported in the agent via `frida-test/protocol.js`).
+   - Keep `protocol.ts` pure and runtime-agnostic (no Node.js or Frida host imports).
+   - Run `npm run build` after editing `protocol.ts` so `dist/host/protocol.d.ts` is regenerated before `frida-compile` consumes it.
+
+## Two Test Layers (Do Not Mix)
+
+| Layer | Location | Runner | Imports & Globals |
+| --- | --- | --- | --- |
+| **Host unit tests** | `tests/unit/*.test.ts` | Jest on Node.js (`npm run test:unit`) | Explicitly `import { describe, it, expect, jest, ... } from "@jest/globals";` |
+| **Target integration tests** | `tests/integration/*.test.ts` | `frida-test` inside a target process | Start with `/// <reference types="../../src/agent-runtime/globals.d.ts" />`, end with `export {};`, and use `frida-test` globals (`describe`, `it`/`test`, `expect`, `before*`/`after*`, `fn`, `spyOn`, `fridaTest`). **Never** import `@jest/globals`. |
+
+## Key Commands
+
+- **Build host code**: `npm run build` (`tsc -b`)
+- **Clean build artifacts**: `npm run clean`
+- **Run host unit tests**: `npm run test:unit`
+- **Typecheck host unit tests** (`@swc/jest` does not typecheck): `npx tsc -p tests/unit/tsconfig.json`
+- **Dry-run compile & typecheck `src/agent-runtime/` + integration suites (no device needed)**:
+  `npm run build && node ./bin/frida-test-compile.js ./tests/integration -o /tmp/frida-test-agent.js`
+- **Run Android integration tests**: `npm run test:integration:android`
+
+## Coding & Maintenance Conventions
+
+- **ESM & Imports**: `"type": "module"`, `"moduleResolution": "nodenext"`, and `"verbatimModuleSyntax": true` are enforced. Always include `.js` extensions on relative TypeScript imports (e.g., `import { logger } from "./logger.js";`) and use `import type` for type-only imports.
+- **Public API Synchronization**: `package.json` exposes `./src/agent-runtime/globals.d.ts` as the package's `"types"` entrypoint. Any addition or signature change to globals, matchers, modifiers, hooks, or mocks must stay synchronized across `src/agent-runtime/globals.ts`, `src/agent-runtime/globals.d.ts`, the implementation modules, and `README.md`.
+- **Formatting**: Prettier (`.prettierrc`) uses 2-space indentation, double quotes, semicolons, trailing commas (`all`), LF line endings, and `printWidth: 150`.
