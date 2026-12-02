@@ -1,8 +1,9 @@
 name: Publish
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - "v*.*.*"
 
 permissions:
   contents: read
@@ -30,12 +31,11 @@ jobs:
         uses: ./.github/actions/setup-node
 
       - name: Check version matches tag
-        if: github.event_name == 'release'
         run: |
           pkg_version="v$(node -p "require('./package.json').version")"
-          tag_name="${{ github.event.release.tag_name }}"
+          tag_name="${{ github.ref_name }}"
           if [ "$pkg_version" != "$tag_name" ]; then
-            echo "package.json version ($pkg_version) does not match release tag ($tag_name)"
+            echo "package.json version ($pkg_version) does not match tag ($tag_name)"
             exit 1
           fi
 
@@ -45,10 +45,9 @@ jobs:
           npm publish "$pkg" --access public
 
 
-      - name: Attach package to release
-        if: github.event_name == 'release'
+      - name: Create release and attach package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           pkg=$(readlink -f frida-test/*.tgz)
-          gh release upload "${{ github.event.release.tag_name }}" "$pkg"
+          gh release create "${{ github.ref_name }}" "$pkg" --title "${{ github.ref_name }}" --generate-notes
