@@ -55,7 +55,7 @@ npm run test:integration:android
 Or target a specific app/suite directly:
 
 ```sh
-node ./bin/frida-test.js -U -f com.google.android.dialer ./tests/integration/basicMatcher.test.ts
+node ./bin/frida-test.js -U -f com.android.settings ./tests/integration/basicMatcher.test.ts
 ```
 
 ### Target & Device Flag Constraints
