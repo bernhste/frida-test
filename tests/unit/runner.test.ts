@@ -10,7 +10,7 @@ function signal() {
   return { connect: (h: Handler) => void handlers.push(h), emit: (...a: unknown[]) => handlers.forEach((h) => h(...a)) };
 }
 
-const summary: RunSummary = { total: 1, passed: 1, failed: 0, durationMs: 1, testSuitesResults: [] };
+const summary: RunSummary = { total: 1, passed: 1, failed: 0, skipped: 0, durationMs: 1, testSuitesResults: [] };
 
 function setup(opts: { wasSpawned?: boolean } = {}) {
   const message = signal();

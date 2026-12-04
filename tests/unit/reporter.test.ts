@@ -61,6 +61,7 @@ describe("printSummary", () => {
     total: 3,
     passed: 3,
     failed: 0,
+    skipped: 0,
     durationMs: 250,
     testSuitesResults: [{ name: "a", status: "passed" }],
   };
@@ -80,6 +81,7 @@ describe("printSummary", () => {
       total: 2,
       passed: 1,
       failed: 1,
+      skipped: 0,
       durationMs: 1500,
       testSuitesResults: [
         { name: "a", status: "passed" },
@@ -94,6 +96,23 @@ describe("printSummary", () => {
     expect(text).toContain("FAIL");
     expect(text).toContain("1 test(s) failed");
   });
+
+  it("reports skipped suites and tests in the summary counts", () => {
+    printSummary({
+      total: 3,
+      passed: 2,
+      failed: 0,
+      skipped: 1,
+      durationMs: 10,
+      testSuitesResults: [
+        { name: "a", status: "passed" },
+        { name: "b", status: "skipped" },
+      ],
+    });
+    const text = strip(out(log));
+    expect(text).toContain("Suites:   1 passed, 1 skipped, 2 total");
+    expect(text).toContain("Tests:    2 passed, 1 skipped, 3 total");
+  });
 });
 
 describe("writeRunSummaryJson", () => {
@@ -101,7 +120,7 @@ describe("writeRunSummaryJson", () => {
     const dir = await mkdtemp(join(tmpdir(), "report-"));
     try {
       const file = join(dir, "r.json");
-      const summary: RunSummary = { total: 1, passed: 1, failed: 0, durationMs: 1, testSuitesResults: [] };
+      const summary: RunSummary = { total: 1, passed: 1, failed: 0, skipped: 0, durationMs: 1, testSuitesResults: [] };
       await writeRunSummaryJson(summary, file);
       const text = await readFile(file, "utf-8");
       expect(JSON.parse(text)).toEqual(summary);

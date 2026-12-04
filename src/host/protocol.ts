@@ -42,6 +42,7 @@ export interface RunSummary {
   total: number;
   passed: number;
   failed: number;
+  skipped: number;
   durationMs: number;
   testSuitesResults: TestSuiteResult[];
 }

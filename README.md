@@ -44,6 +44,31 @@ describe('Classloader', () => {
 
 Tests can be nested to any depth and can be synchronous or asynchronous.
 
+### Skipping and Focusing Tests
+
+- `describe.skip()` / `it.skip()` (alias: `test.skip()`): registers the suite/test but never runs it. It's reported with a `skipped` status instead of `passed`/`failed`.
+- `describe.only()` / `it.only()` (alias: `test.only()`): runs only the marked suites/tests (and anything nested inside them); every other suite/test is reported as `skipped`.
+
+```typescript
+describe('ClassLoader', () => {
+  it.skip('is not ready yet', () => { /* ... */ });
+  it.only('is the only thing that runs right now', () => { /* ... */ });
+});
+```
+
+> [!WARNING]
+> `frida-test` bundles every `*.test.ts` file under the given directories into a single agent with a single test registry. `.only` is evaluated across that whole registry, not just the current file — marking one test `.only` skips every other test in every other file in the run. Treat it as a local, temporary debugging aid and don't commit it.
+
+### Timeouts
+
+Every test and hook (`beforeEach`/`afterEach`/`beforeAll`/`afterAll`) fails if it doesn't settle within 5 seconds, so a single hang can't block the rest of the run until the global `-t`/`--timeout` is hit. Override it per test with a third argument to `it()`/`test()`:
+
+```typescript
+it('finishes a slow native call', async () => {
+  await someSlowNativeCall();
+}, 15_000); // 15s timeout for this test only
+```
+
 ## Matchers
 
 `expect(actualValue)` returns a `Matchers` object which we can use to test for the expected value. Use the following functions to do that:

@@ -2,12 +2,13 @@ type Matchers<T> = import("./modifiers.js").Matchers<T>;
 type Mock = import("./mock.js").Mock;
 type AnyFn = import("./mock.js").AnyFn;
 type FridaTest = import("./fridaTest.js").FridaTest;
-type TestFn = import("./registry.js").TestFn;
 type HookFn = import("./registry.js").HookFn;
+type DescribeFn = import("./registry.js").DescribeFn;
+type ItFn = import("./registry.js").ItFn;
 
-declare function describe(name: string, fn: TestFn): void;
-declare function it(name: string, fn: TestFn): void;
-declare function test(name: string, fn: TestFn): void;
+declare var describe: DescribeFn;
+declare var it: ItFn;
+declare var test: ItFn;
 declare function beforeEach(fn: HookFn): void;
 declare function afterEach(fn: HookFn): void;
 declare function beforeAll(fn: HookFn): void;

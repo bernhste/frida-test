@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - Unreleased
 
+### Added
+
+- `describe.skip()` / `it.skip()` (alias `test.skip()`) and `describe.only()` / `it.only()` (alias `test.only()`), reported via a new `skipped` test/suite status. Note that `.only` is evaluated across the whole bundled agent, not per file.
+- A default 5 second timeout for every test and hook (`beforeEach`/`afterEach`/`beforeAll`/`afterAll`), overridable per test via a third argument to `it()`/`test()`. Previously a hung test or hook blocked the run until the global `-t`/`--timeout` was hit.
+- `RunSummary.skipped` (and the `Suites`/`Tests` summary lines) now report a skipped count alongside passed/failed.
+
 ### Changed
+
+- Failed tests now always include the error stack in their reported `TestError`, instead of only when `-v`/`--verbose` was passed. `-v` still controls the CLI's own lifecycle/progress logging.
 
 - **Behavior change:** `frida-test` now exits with code `1` when one or more tests fail. Previously
   it only exited non-zero for a run failure (bad arguments, the target couldn't be attached, the
