@@ -9,8 +9,10 @@ function waitFor(ms: number): Promise<void> {
 }
 
 let root: string;
+let savedExitCode: typeof process.exitCode;
 
 beforeEach(async () => {
+  savedExitCode = process.exitCode;
   root = await mkdtemp(join(tmpdir(), "watch-"));
   jest.spyOn(console, "log").mockImplementation(() => {});
   jest.spyOn(console, "error").mockImplementation(() => {});
@@ -18,6 +20,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  // a failed watch cycle sets a non-zero exit code; don't let it fail the Jest run
+  process.exitCode = savedExitCode;
   jest.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
@@ -71,7 +75,7 @@ describe("startWatchLoop", () => {
 
     await writeFile(join(root, "a.test.ts"), "1");
 
-    const runner = { reload: jest.fn(async (_bundle: string) => {}) };
+    const runner = { isInitialized: true, reload: jest.fn(async (_bundle: string) => {}) };
     const runAndReport = jest.fn(async () => {});
 
     const loop = startWatchLoop({
@@ -107,7 +111,7 @@ describe("startWatchLoop", () => {
 
     await writeFile(join(root, "a.test.ts"), "1");
 
-    const runner = { reload: jest.fn(async (_bundle: string) => {}) };
+    const runner = { isInitialized: true, reload: jest.fn(async (_bundle: string) => {}) };
     let resolveFirstRun: () => void = () => {};
     let callCount = 0;
     const runAndReport = jest.fn(() => {
@@ -159,7 +163,7 @@ describe("startWatchLoop", () => {
     const { startWatchLoop } = require("../../src/host/watch.js") as typeof import("../../src/host/watch.js");
 
     await writeFile(join(root, "a.test.ts"), "1");
-    const runner = { reload: jest.fn(async (_bundle: string) => {}) };
+    const runner = { isInitialized: true, reload: jest.fn(async (_bundle: string) => {}) };
     const runAndReport = jest.fn(async () => {});
 
     const loop = startWatchLoop({ srcPaths: [root], runner: runner as never, bundleOptions: {}, runAndReport, debounceMs: 20 });
@@ -170,6 +174,78 @@ describe("startWatchLoop", () => {
 
       expect(runner.reload).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      await loop.stop();
+      jest.dontMock("../../src/host/bundler.js");
+      jest.dontMock("../../src/host/collector.js");
+    }
+  });
+
+  it("reports an agent that throws while reloading with its own error, and runs again on the next change", async () => {
+    jest.resetModules();
+    const bundleAgent = jest.fn(async () => "BUNDLE2");
+    const collectTestSuitePaths = jest.fn(async (paths: string[]) => [join(paths[0], "a.test.ts")]);
+    jest.doMock("../../src/host/bundler.js", () => ({ bundleAgent }));
+    jest.doMock("../../src/host/collector.js", () => ({ collectTestSuitePaths }));
+    const { startWatchLoop } = require("../../src/host/watch.js") as typeof import("../../src/host/watch.js");
+
+    await writeFile(join(root, "a.test.ts"), "1");
+    const loadError = new Error("Error: boom at load\n    at <anonymous> (a.test.ts:1:7)");
+    const runner = {
+      isInitialized: true,
+      reload: jest.fn<(bundle: string) => Promise<void>>().mockRejectedValueOnce(loadError).mockResolvedValue(undefined),
+    };
+    const runAndReport = jest.fn(async () => {});
+
+    const loop = startWatchLoop({ srcPaths: [root], runner: runner as never, bundleOptions: {}, runAndReport, debounceMs: 20 });
+
+    try {
+      await writeFile(join(root, "a.test.ts"), "2");
+      await waitFor(300);
+
+      expect(runAndReport).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("boom at load\n    at <anonymous> (a.test.ts:1:7)"));
+      expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining("unable to find method"));
+      expect(process.exitCode).toBe(1);
+
+      await writeFile(join(root, "a.test.ts"), "3");
+      await waitFor(300);
+
+      expect(runner.reload).toHaveBeenCalledTimes(2);
+      expect(runAndReport).toHaveBeenCalledTimes(1);
+    } finally {
+      await loop.stop();
+      jest.dontMock("../../src/host/bundler.js");
+      jest.dontMock("../../src/host/collector.js");
+    }
+  });
+
+  it("initializes the runner instead of reloading when the first load failed", async () => {
+    jest.resetModules();
+    const bundleAgent = jest.fn(async () => "BUNDLE2");
+    const collectTestSuitePaths = jest.fn(async (paths: string[]) => [join(paths[0], "a.test.ts")]);
+    jest.doMock("../../src/host/bundler.js", () => ({ bundleAgent }));
+    jest.doMock("../../src/host/collector.js", () => ({ collectTestSuitePaths }));
+    const { startWatchLoop } = require("../../src/host/watch.js") as typeof import("../../src/host/watch.js");
+
+    await writeFile(join(root, "a.test.ts"), "1");
+    const runner = {
+      isInitialized: false,
+      initialize: jest.fn(async (_bundle: string) => {}),
+      reload: jest.fn(async (_bundle: string) => {}),
+    };
+    const runAndReport = jest.fn(async () => {});
+
+    const loop = startWatchLoop({ srcPaths: [root], runner: runner as never, bundleOptions: {}, runAndReport, debounceMs: 20 });
+
+    try {
+      await writeFile(join(root, "a.test.ts"), "2");
+      await waitFor(300);
+
+      expect(runner.initialize).toHaveBeenCalledWith("BUNDLE2");
+      expect(runner.reload).not.toHaveBeenCalled();
+      expect(runAndReport).toHaveBeenCalledTimes(1);
     } finally {
       await loop.stop();
       jest.dontMock("../../src/host/bundler.js");

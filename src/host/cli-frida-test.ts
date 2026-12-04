@@ -219,7 +219,7 @@ async function main(): Promise<void> {
 
   const runner = new TestRunner(device, target, agentBundle, values.verbose);
 
-  try {
+  const runFirst = async (): Promise<void> => {
     logger.info(`Starting frida-test agent on the remote device...`);
     await runner.initialize();
 
@@ -229,8 +229,21 @@ async function main(): Promise<void> {
     }
 
     await runOnceAndReport(runner, timeout, values.out);
+  };
 
-    if (values.watch) {
+  try {
+    if (!values.watch) {
+      await runFirst();
+    } else {
+      // In watch mode a failing first run (e.g. a suite that throws while loading) is reported and the
+      // CLI keeps watching, so the next save can fix it.
+      try {
+        await runFirst();
+      } catch (error) {
+        logger.error(`Run failed: ${(error as Error).message}`);
+        process.exitCode = 1;
+      }
+
       await new Promise<void>((resolve) => {
         const loop = startWatchLoop({
           srcPaths: positionals,

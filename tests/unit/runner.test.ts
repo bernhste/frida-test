@@ -12,6 +12,21 @@ function signal() {
 
 const summary: RunSummary = { total: 1, passed: 1, failed: 0, skipped: 0, durationMs: 1, testSuitesResults: [] };
 
+// What Frida reports when a suite throws at the top level while the agent bundle loads.
+const loadErrorStack = "Error: boom at load\n    at <anonymous> (../../tests/loadError.test.ts:6:11)";
+const loadErrorMessage = { type: "error", description: "Error: boom at load", stack: loadErrorStack };
+// What the RPC call fails with when the agent never got to set `rpc.exports`.
+const missingRunTests = () => new Error("unable to find method 'runTests'");
+
+async function rejection(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error("expected the promise to reject");
+}
+
 function setup(opts: { wasSpawned?: boolean } = {}) {
   const message = signal();
   const destroyed = signal();
@@ -134,6 +149,112 @@ describe("TestRunner", () => {
 
   it("dispose is a no-op before initialization", async () => {
     await expect(setup().runner.dispose()).resolves.toBeUndefined();
+  });
+
+  describe("an agent that throws while loading", () => {
+    it("initialize() rejects with the agent's error when it arrives during load, and cleans up", async () => {
+      const { runner, device, session, script, message } = setup({ wasSpawned: true });
+      script.load.mockImplementationOnce(async () => message.emit(loadErrorMessage, null));
+      script.exports.runTests.mockRejectedValue(missingRunTests());
+
+      const error = await rejection(runner.initialize());
+
+      expect(error.message).toBe(loadErrorStack);
+      expect(script.unload).toHaveBeenCalled();
+      expect(session.detach).toHaveBeenCalled();
+      expect(device.resume).not.toHaveBeenCalled();
+      expect(runner.isInitialized).toBe(false);
+    });
+
+    it("runTests() rejects with the agent's error when it arrives after load but before the RPC fails", async () => {
+      const { runner, script, message } = setup();
+      await runner.initialize();
+      script.exports.runTests.mockImplementationOnce(async () => {
+        message.emit(loadErrorMessage, null);
+        throw missingRunTests();
+      });
+
+      const error = await rejection(runner.runTests());
+
+      expect(error.message).toBe(loadErrorStack);
+      expect(error.message).not.toMatch(/unable to find method/);
+    });
+
+    it("runTests() rejects with the agent's error, without calling the RPC, when it arrived after initialize()", async () => {
+      const { runner, script, message } = setup();
+      await runner.initialize();
+      message.emit(loadErrorMessage, null);
+      script.exports.runTests.mockRejectedValue(missingRunTests());
+
+      const error = await rejection(runner.runTests());
+
+      expect(error.message).toBe(loadErrorStack);
+      expect(script.exports.runTests).not.toHaveBeenCalled();
+    });
+
+    it("runTests() rejects with the RPC error itself when the agent reported no error", async () => {
+      const { runner, script } = setup();
+      await runner.initialize();
+      script.exports.runTests.mockRejectedValueOnce(new Error("rpc failed"));
+      await expect(runner.runTests()).rejects.toThrow("rpc failed");
+    });
+
+    it("a run without agent errors resolves with the agent's summary", async () => {
+      const { runner } = setup();
+      await runner.initialize();
+      await expect(runner.runTests()).resolves.toBe(summary);
+    });
+
+    it("initialize() can be retried with a fixed bundle after the agent threw while loading", async () => {
+      const { runner, device, session, script, message } = setup({ wasSpawned: true });
+      script.load.mockImplementationOnce(async () => message.emit(loadErrorMessage, null));
+      await expect(runner.initialize()).rejects.toThrow(loadErrorStack);
+
+      await runner.initialize("FIXED");
+
+      expect(session.createScript).toHaveBeenLastCalledWith("FIXED");
+      expect(device.resume).toHaveBeenCalledTimes(1);
+      expect(runner.isInitialized).toBe(true);
+      await expect(runner.runTests()).resolves.toBe(summary);
+    });
+
+    it("reload() rejects with the agent's error when it arrives during load, and runTests() keeps reporting it", async () => {
+      const { runner, script, message } = setup();
+      await runner.initialize();
+      script.load.mockImplementationOnce(async () => message.emit(loadErrorMessage, null));
+      script.exports.runTests.mockRejectedValue(missingRunTests());
+
+      const error = await rejection(runner.reload("BROKEN"));
+
+      expect(error.message).toBe(loadErrorStack);
+      expect(script.unload).toHaveBeenCalledTimes(2); // the previous script and the one that threw
+      expect((await rejection(runner.runTests())).message).toBe(loadErrorStack);
+      expect(script.exports.runTests).not.toHaveBeenCalled();
+    });
+
+    it("reload() rejects with the agent's error when it arrives only once the RPC fails", async () => {
+      const { runner, script, message } = setup();
+      await runner.initialize();
+      await runner.reload("BROKEN");
+      script.exports.runTests.mockImplementationOnce(async () => {
+        message.emit(loadErrorMessage, null);
+        throw missingRunTests();
+      });
+
+      expect((await rejection(runner.runTests())).message).toBe(loadErrorStack);
+    });
+
+    it("a reload with a fixed bundle after a failed one runs normally", async () => {
+      const { runner, session, script, message } = setup();
+      await runner.initialize();
+      script.load.mockImplementationOnce(async () => message.emit(loadErrorMessage, null));
+      await expect(runner.reload("BROKEN")).rejects.toThrow(loadErrorStack);
+
+      await runner.reload("FIXED");
+
+      expect(session.createScript).toHaveBeenLastCalledWith("FIXED");
+      await expect(runner.runTests()).resolves.toBe(summary);
+    });
   });
 
   describe("reload", () => {

@@ -24,6 +24,16 @@ export class TestRunner {
     return this.results;
   }
 
+  get isInitialized(): boolean {
+    return this.initialized;
+  }
+
+  /**
+   * Creates and loads a script, failing with the agent's own error if it threw while loading (e.g. a
+   * suite that touches `ObjC.classes` at the top level on Android). Frida reports such an exception as
+   * an `error` message, not as a rejected `load()`, so without this check the failure would only
+   * surface later as "unable to find method 'runTests'" because `rpc.exports` was never set.
+   */
   private async createAndLoadScript(session: Session, bundle: string): Promise<Script> {
     const script = await session.createScript(bundle);
     script.message.connect((message, data) => this.onMessage(message, data));
@@ -31,17 +41,27 @@ export class TestRunner {
       this.fatalError ??= new Error("Script was destroyed unexpectedly");
     });
     await script.load();
+    if (this.fatalError !== undefined) {
+      await script.unload().catch(() => {});
+      throw this.fatalError;
+    }
     return script;
   }
 
-  async initialize(): Promise<void> {
+  /**
+   * Attaches to the target and loads the agent bundle (by default the one passed to the
+   * constructor). Rejects with the agent's error if the bundle throws while loading; the runner then
+   * stays uninitialized, so `--watch` can call `initialize()` again with a fixed bundle.
+   */
+  async initialize(bundle: string = this.agentBundle): Promise<void> {
     if (this.initialized) {
       throw new Error("TestRunner already initialized");
     }
 
+    this.fatalError = undefined;
     const session = await this.device.attach(this.target.pid);
     try {
-      const script = await this.createAndLoadScript(session, this.agentBundle);
+      const script = await this.createAndLoadScript(session, bundle);
 
       if (this.target.wasSpawned) {
         await this.device.resume(this.target.pid);
@@ -73,6 +93,7 @@ export class TestRunner {
       } catch (error) {
         logger.warn(`Failed to unload previous script: ${(error as Error).message}`);
       }
+      this.script = undefined;
     }
 
     this.fatalError = undefined;
@@ -81,10 +102,25 @@ export class TestRunner {
   }
 
   async runTests(): Promise<RunSummary> {
-    if (!this.initialized || this.script === undefined) {
+    if (!this.initialized) {
       throw new Error("TestRunner not initialized; call initialize() first");
     }
-    const summary = await this.script.exports.runTests(this.verbose);
+    if (this.fatalError !== undefined) {
+      throw this.fatalError;
+    }
+    if (this.script === undefined) {
+      throw new Error("No agent script loaded");
+    }
+
+    let summary: RunSummary;
+    try {
+      summary = await this.script.exports.runTests(this.verbose);
+    } catch (error) {
+      // An agent that threw while loading never set `rpc.exports`, so the call fails with "unable to
+      // find method 'runTests'". Frida does not guarantee that the `error` message arrives before
+      // `load()` resolves, so it may only be known now: report it instead of the RPC failure.
+      throw this.fatalError ?? error;
+    }
     if (this.fatalError !== undefined) {
       throw this.fatalError;
     }

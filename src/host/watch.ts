@@ -56,7 +56,8 @@ export interface WatchLoop {
  * On every filesystem change under `srcPaths`, re-collects the test suites (so added/removed
  * files are picked up), rebundles the agent (benefiting from the bundle cache for anything
  * unchanged), reloads it into the already-attached target without re-spawning or re-attaching,
- * and re-runs. Changes that arrive while a run is already in progress are coalesced into a single
+ * and re-runs. A failed cycle (e.g. a suite that throws while loading) is reported, sets a non-zero
+ * exit code and keeps watching. Changes that arrive while a run is already in progress are coalesced into a single
  * follow-up run once the current one finishes, rather than queued individually.
  */
 export function startWatchLoop(options: WatchLoopOptions): WatchLoop {
@@ -85,10 +86,17 @@ export function startWatchLoop(options: WatchLoopOptions): WatchLoop {
               continue;
             }
             const bundle = await bundleAgent(testSuitePaths, bundleOptions);
-            await runner.reload(bundle);
+            // If the initial load failed (e.g. a suite threw at load time) the runner is not attached
+            // yet, so attach with the new bundle instead of reloading into the existing session.
+            if (runner.isInitialized) {
+              await runner.reload(bundle);
+            } else {
+              await runner.initialize(bundle);
+            }
             await runAndReport(runner);
           } catch (error) {
             logger.error(`Watch run failed: ${(error as Error).message}`);
+            process.exitCode = 1;
           }
         } while (pending && !stopped);
       } finally {

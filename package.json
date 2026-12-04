@@ -1,6 +1,6 @@
 {
   "name": "frida-test",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "type": "module",
   "license": "GPL-3.0-only",
   "homepage": "https://github.com/bernhste/frida-test/blob/main/README.md",
@@ -51,7 +51,8 @@
     "clean": "tsc -b --clean && rimraf dist",
     "test:unit": "jest",
     "test:integration:android": "npm run build && npx frida-test -U -f 'com.android.settings' ./tests/integration/",
-    "prepublishOnly": "npm run clean && npm run build && npm run test:unit && npm run test:integration:android"
+    "test:e2e:android": "npm run build && node ./tests/e2e/load-error.mjs -U -f com.android.settings",
+    "prepublishOnly": "npm run clean && npm run build && npm run test:unit && npm run test:integration:android && npm run test:e2e:android"
   },
   "dependencies": {
     "chalk": "^6.0.1",

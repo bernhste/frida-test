@@ -8,6 +8,13 @@ RUN_TIMEOUT=660
 timeout --kill-after=30 "$RUN_TIMEOUT" npm run test:integration:android -- -o test-results.json > test-output-android.log 2>&1
 status=$?
 
+# end-to-end checks of the CLI itself, e.g. that a suite throwing at load time is reported with its own error
+timeout --kill-after=30 "$RUN_TIMEOUT" npm run test:e2e:android >> test-output-android.log 2>&1
+e2e_status=$?
+if [ "$status" -eq 0 ]; then
+  status=$e2e_status
+fi
+
 cat test-output-android.log
 
 {
