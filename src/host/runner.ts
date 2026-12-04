@@ -24,6 +24,16 @@ export class TestRunner {
     return this.results;
   }
 
+  private async createAndLoadScript(session: Session, bundle: string): Promise<Script> {
+    const script = await session.createScript(bundle);
+    script.message.connect((message, data) => this.onMessage(message, data));
+    script.destroyed.connect(() => {
+      this.fatalError ??= new Error("Script was destroyed unexpectedly");
+    });
+    await script.load();
+    return script;
+  }
+
   async initialize(): Promise<void> {
     if (this.initialized) {
       throw new Error("TestRunner already initialized");
@@ -31,12 +41,7 @@ export class TestRunner {
 
     const session = await this.device.attach(this.target.pid);
     try {
-      const script = await session.createScript(this.agentBundle);
-      script.message.connect((message, data) => this.onMessage(message, data));
-      script.destroyed.connect(() => {
-        this.fatalError ??= new Error("Script was destroyed unexpectedly");
-      });
-      await script.load();
+      const script = await this.createAndLoadScript(session, this.agentBundle);
 
       if (this.target.wasSpawned) {
         await this.device.resume(this.target.pid);
@@ -49,6 +54,30 @@ export class TestRunner {
       await session.detach().catch(() => {});
       throw error;
     }
+  }
+
+  /**
+   * Reloads a new agent bundle into the already-attached process, without re-spawning or
+   * re-attaching: unloads the current script (which reverts any Interceptor hooks etc. it
+   * installed) and loads a fresh one on the same session. Used by `--watch` to re-run tests
+   * against edited suites without restarting the target.
+   */
+  async reload(newBundle: string): Promise<void> {
+    if (!this.initialized || this.session === undefined) {
+      throw new Error("TestRunner not initialized; call initialize() first");
+    }
+
+    if (this.script) {
+      try {
+        await this.script.unload();
+      } catch (error) {
+        logger.warn(`Failed to unload previous script: ${(error as Error).message}`);
+      }
+    }
+
+    this.fatalError = undefined;
+    this.results.length = 0;
+    this.script = await this.createAndLoadScript(this.session, newBundle);
   }
 
   async runTests(): Promise<RunSummary> {

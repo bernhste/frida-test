@@ -195,6 +195,131 @@ describe("Basic Matcher", () => {
     });
   });
 
+  describe("toBeGreaterThanOrEqual", () => {
+    it("should pass when actual is greater than or equal to expected", () => {
+      expect(5).toBeGreaterThanOrEqual(3);
+      expect(3).toBeGreaterThanOrEqual(3);
+    });
+    it("should fail when actual is less than expected", () => {
+      expect(() => {
+        expect(3).toBeGreaterThanOrEqual(5);
+      }).toThrow();
+    });
+  });
+
+  describe("toBeLessThanOrEqual", () => {
+    it("should pass when actual is less than or equal to expected", () => {
+      expect(3).toBeLessThanOrEqual(5);
+      expect(3).toBeLessThanOrEqual(3);
+    });
+    it("should fail when actual is greater than expected", () => {
+      expect(() => {
+        expect(5).toBeLessThanOrEqual(3);
+      }).toThrow();
+    });
+  });
+
+  describe("toBeCloseTo", () => {
+    it("should pass when values are close within the default precision", () => {
+      expect(0.1 + 0.2).toBeCloseTo(0.3);
+    });
+    it("should respect a custom digit count", () => {
+      expect(1.005).toBeCloseTo(1, 2);
+      expect(() => {
+        expect(1.005).toBeCloseTo(1, 3);
+      }).toThrow();
+    });
+    it("should fail when values are not close", () => {
+      expect(() => {
+        expect(1).toBeCloseTo(2);
+      }).toThrow();
+    });
+  });
+
+  describe("toBeNaN", () => {
+    it("should pass for NaN", () => {
+      expect(NaN).toBeNaN();
+      expect(0 / 0).toBeNaN();
+    });
+    it("should fail for non-NaN values", () => {
+      expect(() => {
+        expect(1).toBeNaN();
+      }).toThrow();
+    });
+  });
+
+  describe("toBeInstanceOf", () => {
+    it("should pass when actual is an instance of the expected class", () => {
+      expect(new Error("boom")).toBeInstanceOf(Error);
+      expect([1, 2]).toBeInstanceOf(Array);
+    });
+    it("should fail when actual is not an instance of the expected class", () => {
+      expect(() => {
+        expect({}).toBeInstanceOf(Error);
+      }).toThrow();
+    });
+  });
+
+  describe("toHaveLength", () => {
+    it("should pass when the length matches", () => {
+      expect([1, 2, 3]).toHaveLength(3);
+      expect("hello").toHaveLength(5);
+    });
+    it("should fail when the length does not match", () => {
+      expect(() => {
+        expect([1, 2]).toHaveLength(3);
+      }).toThrow();
+    });
+    it("should reject a value without a numeric length", () => {
+      expect(() => {
+        expect({} as unknown as { length: number }).toHaveLength(0);
+      }).toThrow();
+    });
+  });
+
+  describe("toHaveProperty", () => {
+    it("should pass when the nested property exists", () => {
+      expect({ a: { b: { c: 1 } } }).toHaveProperty("a.b.c");
+      expect({ a: [1, 2] }).toHaveProperty("a.1");
+      expect({ a: 1 }).toHaveProperty(["a"]);
+    });
+    it("should pass when the value also matches", () => {
+      expect({ a: { b: 1 } }).toHaveProperty("a.b", 1);
+    });
+    it("should fail when the value does not match", () => {
+      expect(() => {
+        expect({ a: { b: 1 } }).toHaveProperty("a.b", 2);
+      }).toThrow();
+    });
+    it("should fail when the property does not exist", () => {
+      expect(() => {
+        expect({ a: 1 }).toHaveProperty("a.b");
+      }).toThrow();
+    });
+  });
+
+  describe("toMatchObject", () => {
+    it("should pass when actual contains at least the expected shape", () => {
+      expect({ a: 1, b: 2, nested: { x: 1, y: 2 } }).toMatchObject({ a: 1, nested: { x: 1 } });
+    });
+    it("should fail when a field differs", () => {
+      expect(() => {
+        expect({ a: 1 }).toMatchObject({ a: 2 });
+      }).toThrow();
+    });
+    it("should fail when an expected field is missing", () => {
+      expect(() => {
+        expect({ a: 1 }).toMatchObject({ a: 1, b: 2 });
+      }).toThrow();
+    });
+    it("should require the same length for arrays", () => {
+      expect([1, 2]).toMatchObject([1, 2]);
+      expect(() => {
+        expect([1, 2]).toMatchObject([1, 2, 3]);
+      }).toThrow();
+    });
+  });
+
   describe("toContain", () => {
     it("should pass when an array contains the expected item", () => {
       expect([1, 2, 3]).toContain(2);
@@ -252,6 +377,16 @@ describe("Basic Matcher", () => {
       expect(() => {
         expect(2 + 2).not.toBe(4);
       }).toThrow();
+    });
+  });
+
+  describe("resolves/rejects with the new matchers", () => {
+    it("should apply toMatchObject and toHaveLength to a resolved value", async () => {
+      await expect(Promise.resolve({ a: 1, b: 2 })).resolves.toMatchObject({ a: 1 });
+      await expect(Promise.resolve([1, 2, 3])).resolves.toHaveLength(3);
+    });
+    it("should apply toBeInstanceOf to a rejected value", async () => {
+      await expect(Promise.reject(new TypeError("bad"))).rejects.toBeInstanceOf(TypeError);
     });
   });
 });

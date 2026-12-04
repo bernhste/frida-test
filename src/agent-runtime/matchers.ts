@@ -5,6 +5,8 @@ export type Numeric<T> = T extends number ? number : never;
 
 export type ErrorClass = new (...args: any[]) => Error;
 export type ErrorMatch = string | RegExp | Error | ErrorClass;
+export type Constructable = abstract new (...args: any[]) => unknown;
+export type KeyPath = string | readonly (string | number)[];
 
 export interface Assertions<T> {
   toBe(expected: T): void;
@@ -14,8 +16,16 @@ export interface Assertions<T> {
   toBeNull(): void;
   toBeDefined(): void;
   toBeUndefined(): void;
+  toBeNaN(): void;
   toBeGreaterThan(expected: Numeric<T>): void;
+  toBeGreaterThanOrEqual(expected: Numeric<T>): void;
   toBeLessThan(expected: Numeric<T>): void;
+  toBeLessThanOrEqual(expected: Numeric<T>): void;
+  toBeCloseTo(expected: Numeric<T>, numDigits?: number): void;
+  toBeInstanceOf(expected: Constructable): void;
+  toHaveLength(expected: number): void;
+  toHaveProperty(keyPath: KeyPath, ...valueArgs: [] | [unknown]): void;
+  toMatchObject(expected: T extends readonly unknown[] ? T : Partial<T> | Record<string, unknown>): void;
   toContain(expected: Containable<T>): void;
   toContainEqual(expected: Containable<T>): void;
   toThrow(errorMatch?: ErrorMatch): void;
@@ -79,6 +89,47 @@ function assertIsNumber(value: unknown, label: string): asserts value is number 
   assert(typeof value === "number", `Expected ${label} to be a number`);
 }
 
+// Asymmetric: every key `expected` has must deep-match on `actual`, but `actual` may have extra keys.
+// Arrays are the exception - they must match length-for-length, each element compared the same way.
+const partialMatch = (actual: unknown, expected: unknown, seen: Array<[unknown, unknown]> = []): boolean => {
+  if (Object.is(actual, expected)) return true;
+  if (typeof expected !== "object" || expected === null) return deepEqual(actual, expected);
+  if (typeof actual !== "object" || actual === null) return false;
+  if (expected instanceof Date || expected instanceof RegExp || expected instanceof Map || expected instanceof Set) {
+    return deepEqual(actual, expected);
+  }
+
+  if (seen.some(([sa, se]) => sa === actual && se === expected)) return true;
+  const nextSeen: Array<[unknown, unknown]> = [...seen, [actual, expected]];
+
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+    return expected.every((item, i) => partialMatch(actual[i], item, nextSeen));
+  }
+
+  const ra = actual as Record<string, unknown>;
+  const re = expected as Record<string, unknown>;
+  return Object.keys(re).every((key) => Object.hasOwn(ra, key) && partialMatch(ra[key], re[key], nextSeen));
+};
+
+function parseKeyPath(keyPath: KeyPath): Array<string | number> {
+  if (Array.isArray(keyPath)) return [...keyPath];
+  return (keyPath as string).split(".").map((segment) => (/^\d+$/.test(segment) ? Number(segment) : segment));
+}
+
+function resolvePath(obj: unknown, path: readonly (string | number)[]): { found: boolean; value: unknown } {
+  let current = obj;
+  for (const key of path) {
+    if (current === null || current === undefined || (typeof current !== "object" && typeof current !== "function")) {
+      return { found: false, value: undefined };
+    }
+    const container = current as Record<string | number, unknown>;
+    if (!(key in container)) return { found: false, value: undefined };
+    current = container[key];
+  }
+  return { found: true, value: current };
+}
+
 export function matchesThrown(caught: unknown, errorMatch: ErrorMatch): boolean {
   if (typeof errorMatch === "string") {
     const message = caught instanceof Error ? caught.message : String(caught);
@@ -120,6 +171,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
     toBeNull: () => check(actual === null, `Expected ${String(actual)} ${phrase} be null`),
     toBeDefined: () => check(actual !== undefined, `Expected ${String(actual)} ${phrase} be defined`),
     toBeUndefined: () => check(actual === undefined, `Expected ${String(actual)} ${phrase} be undefined`),
+    toBeNaN: () => check(typeof actual === "number" && Number.isNaN(actual), `Expected ${String(actual)} ${phrase} be NaN`),
 
     toBeGreaterThan: (expected) => {
       assertIsNumber(actual, "actual");
@@ -127,10 +179,62 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       check(actual > expected, `Expected ${actual} ${phrase} be greater than ${expected}`);
     },
 
+    toBeGreaterThanOrEqual: (expected) => {
+      assertIsNumber(actual, "actual");
+      assertIsNumber(expected, "expected");
+      check(actual >= expected, `Expected ${actual} ${phrase} be greater than or equal to ${expected}`);
+    },
+
     toBeLessThan: (expected) => {
       assertIsNumber(actual, "actual");
       assertIsNumber(expected, "expected");
       check(actual < expected, `Expected ${actual} ${phrase} be less than ${expected}`);
+    },
+
+    toBeLessThanOrEqual: (expected) => {
+      assertIsNumber(actual, "actual");
+      assertIsNumber(expected, "expected");
+      check(actual <= expected, `Expected ${actual} ${phrase} be less than or equal to ${expected}`);
+    },
+
+    toBeCloseTo: (expected, numDigits = 2) => {
+      assertIsNumber(actual, "actual");
+      assertIsNumber(expected, "expected");
+      const pass = Math.abs(expected - actual) < Math.pow(10, -numDigits) / 2;
+      check(pass, `Expected ${actual} ${phrase} be close to ${expected} (within ${numDigits} digit(s))`);
+    },
+
+    toBeInstanceOf: (expected) => {
+      assert(typeof expected === "function", "Expected a constructor");
+      check(actual instanceof expected, `Expected ${describeCaught(actual)} ${phrase} be an instance of ${expected.name}`);
+    },
+
+    toHaveLength: (expected) => {
+      const length = (actual as { length?: unknown } | null | undefined)?.length;
+      assertIsNumber(length, "actual.length");
+      check(length === expected, `Expected ${describeCaught(actual)} ${phrase} have length ${expected} but got ${length}`);
+    },
+
+    toHaveProperty: (keyPath, ...valueArgs) => {
+      const path = parseKeyPath(keyPath);
+      assert(path.length > 0, "Expected a non-empty key path");
+      const { found, value } = resolvePath(actual, path);
+      const hasValueArg = valueArgs.length > 0;
+      const pass = hasValueArg ? found && deepEqual(value, valueArgs[0]) : found;
+      check(
+        pass,
+        hasValueArg
+          ? `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}" with value ${JSON.stringify(valueArgs[0])} but got ${found ? JSON.stringify(value) : "no such property"}`
+          : `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}"`,
+      );
+    },
+
+    toMatchObject: (expected) => {
+      assert(typeof actual === "object" && actual !== null, "Expected an object or array");
+      check(
+        partialMatch(actual, expected),
+        `Expected ${JSON.stringify(actual, null, 2)} ${phrase} match object ${JSON.stringify(expected, null, 2)}`,
+      );
     },
 
     toContain: (expected) => {

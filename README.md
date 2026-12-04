@@ -82,8 +82,16 @@ it('finishes a slow native call', async () => {
 | `.toBeNull()` | Value is strictly `null` |
 | `.toBeDefined()` | Value is not `undefined` |
 | `.toBeUndefined()` | Value is `undefined` |
+| `.toBeNaN()` | Value is `NaN` |
 | `.toBeGreaterThan(value)` | Numeric value is greater than `value` |
+| `.toBeGreaterThanOrEqual(value)` | Numeric value is greater than or equal to `value` |
 | `.toBeLessThan(value)` | Numeric value is less than `value` |
+| `.toBeLessThanOrEqual(value)` | Numeric value is less than or equal to `value` |
+| `.toBeCloseTo(value, numDigits?)` | Numeric value is within `10^-numDigits / 2` of `value` (`numDigits` defaults to `2`) |
+| `.toBeInstanceOf(Class)` | Value is an `instanceof Class` |
+| `.toHaveLength(value)` | Value has a numeric `.length` equal to `value` |
+| `.toHaveProperty(keyPath, value?)` | Value has a property at `keyPath` (a dot path like `"a.b.0"` or an array like `["a", "b", 0]`); checked with deep equality against `value` when given |
+| `.toMatchObject(value)` | Value recursively contains at least the properties in `value` (deep subset match); arrays must match length-for-length |
 | `.toContain(value)` | Array, `Set`, or string contains `value` (array/`Set` items compared with `===`) |
 | `.toContainEqual(value)` | Array or `Set` contains an item deeply equal to `value` |
 | `.toThrow(errorMatch?)` | Function throws; `errorMatch` can be a substring, a `RegExp` matched against the message, an `Error` instance (message equality only), or an `Error` class (`instanceof` check) |
@@ -215,9 +223,19 @@ frida-test [options] <dir...>
 | `-o, --out <path>` | Path of the output file for JSON reporter (default: disabled) |
 | `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables) |
 | `-d, --delay <s>` | Start running the test suites after this many seconds (default: `0`) |
-| `-k, --keep` | Keep the generated agent in `.frida-test/agent.js` |
+| `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
+| `--no-cache` | Skip the agent bundle cache and always recompile |
+| `-w, --watch` | Re-run on changes to `<dir...>`, reusing the spawned/attached target (see [Watch Mode](#watch-mode)) |
 | `-v, --verbose` | Enable verbose logging |
 | `-h, --help` | Shows the help message |
+
+### Watch Mode
+
+With `-w`/`--watch`, after the first run `frida-test` keeps the target process attached and watches `<dir...>` for changes. On a change it re-collects the test suites (so added/removed files are picked up), rebundles (reusing the [bundle cache](#agent-bundle-caching) for anything unchanged), and reloads the bundle into the *same* attached process - no re-spawn, no re-attach, no `-d` delay - before re-running and printing a fresh summary. Changes that arrive while a run is already in progress are coalesced into a single follow-up run rather than queued one-by-one. Press Ctrl+C to stop.
+
+### Agent Bundle Caching
+
+Bundling (`frida-compile` plus typechecking) is skipped when nothing relevant has changed: `frida-test` hashes the agent runtime, your `tsconfig.json`, and the content of every collected `*.test.ts` file, and reuses the matching bundle from `.frida-test-cache/bundles/` if one exists. Changing a shared helper that a test file imports - without touching the test file itself - isn't tracked by this cache; pass `--no-cache` to force a recompile, or `-k`/`--keep` (which always recompiles so there's a fresh workdir to inspect).
 
 ### Exit codes
 
@@ -257,6 +275,8 @@ frida-test-compile [options] <dir...>
 | Option | Description |
 | --- | --- |
 | `-o, --out <path>` | Path of the output file for JSON reporter (default: disabled) |
+| `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
+| `--no-cache` | Skip the agent bundle cache and always recompile |
 | `-h, --help` | Shows the help message |
 
 ### `frida-test-compile` Examples

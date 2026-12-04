@@ -135,4 +135,56 @@ describe("TestRunner", () => {
   it("dispose is a no-op before initialization", async () => {
     await expect(setup().runner.dispose()).resolves.toBeUndefined();
   });
+
+  describe("reload", () => {
+    it("requires initialize() first", async () => {
+      await expect(setup().runner.reload("BUNDLE2")).rejects.toThrow(/not initialized/);
+    });
+
+    it("unloads the old script and loads the new bundle on the same session, without re-attaching or resuming", async () => {
+      const { runner, device, session, script } = setup({ wasSpawned: true });
+      await runner.initialize();
+      device.attach.mockClear();
+      device.resume.mockClear();
+
+      await runner.reload("BUNDLE2");
+
+      expect(script.unload).toHaveBeenCalledTimes(1);
+      expect(session.createScript).toHaveBeenNthCalledWith(2, "BUNDLE2");
+      expect(script.load).toHaveBeenCalledTimes(2);
+      expect(device.attach).not.toHaveBeenCalled();
+      expect(device.resume).not.toHaveBeenCalled();
+    });
+
+    it("clears suite results accumulated by the previous run", async () => {
+      const { runner, message } = setup();
+      await runner.initialize();
+      message.emit({ type: "send", payload: { type: "test-suite-started", name: "s" } }, null);
+      message.emit({ type: "send", payload: { type: "test-suite-finished", name: "s", result: { name: "s", status: "passed" } } }, null);
+      expect(runner.suiteResults).toHaveLength(1);
+
+      await runner.reload("BUNDLE2");
+      expect(runner.suiteResults).toHaveLength(0);
+    });
+
+    it("clears a fatal error left over from the previous script", async () => {
+      const { runner, destroyed } = setup();
+      await runner.initialize();
+      destroyed.emit();
+      await expect(runner.runTests()).rejects.toThrow(/destroyed unexpectedly/);
+
+      await runner.reload("BUNDLE2");
+      await expect(runner.runTests()).resolves.toBe(summary);
+    });
+
+    it("swallows a failure to unload the previous script and still loads the new one", async () => {
+      const { runner, script, session } = setup();
+      await runner.initialize();
+      script.unload.mockRejectedValueOnce(new Error("unload failed"));
+
+      await expect(runner.reload("BUNDLE2")).resolves.toBeUndefined();
+      expect(console.error).toHaveBeenCalled();
+      expect(session.createScript).toHaveBeenNthCalledWith(2, "BUNDLE2");
+    });
+  });
 });

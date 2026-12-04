@@ -10,6 +10,7 @@ import { writeRunSummaryJson } from "./reporter/json.js";
 import { printSummary } from "./reporter/summary.js";
 import { TestRunner } from "./runner.js";
 import { resolveTarget, type TargetDef } from "./target.js";
+import { startWatchLoop } from "./watch.js";
 
 const usage = `
   Usage: frida-test [options] <src_path>...
@@ -32,6 +33,8 @@ const usage = `
     -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables)
     -d, --delay <s>                 Start running the test suites after this many seconds (default: 0)
     -k, --keep                      Keep the generated agent bundle in .frida-test-cache/
+    --no-cache                      Skip the agent bundle cache and always recompile
+    -w, --watch                     Re-run on changes to <src_path>... without re-spawning/re-attaching
     -v, --verbose                   Enable verbose logging
     -h, --help                      Show this help message
 
@@ -62,6 +65,34 @@ function parseKeepaliveInterval(value: unknown): number {
   return n;
 }
 
+async function runOnceAndReport(runner: TestRunner, timeout: number, outPath: string | undefined): Promise<void> {
+  let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    if (timeout > 0) {
+      timerId = globalThis.setTimeout(() => {
+        reject(new Error(`Test execution timed out after ${timeout} second(s)`));
+      }, timeout * 1000);
+    }
+  });
+
+  let runSummary;
+  try {
+    const testsPromise = runner.runTests();
+    testsPromise.catch(() => {});
+    runSummary = await Promise.race([testsPromise, timeoutPromise]);
+  } finally {
+    if (timerId) globalThis.clearTimeout(timerId);
+  }
+
+  if (outPath) {
+    await writeRunSummaryJson(runSummary, outPath);
+  }
+
+  printSummary(runSummary);
+
+  process.exitCode = exitCodeFor(runSummary);
+}
+
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -88,6 +119,8 @@ async function main(): Promise<void> {
       delay: { type: "string", short: "d", default: "0" },
       timeout: { type: "string", short: "t", default: "600" },
       keep: { type: "boolean", short: "k", default: false },
+      "no-cache": { type: "boolean", default: false },
+      watch: { type: "boolean", short: "w", default: false },
       verbose: { type: "boolean", short: "v", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -176,7 +209,7 @@ async function main(): Promise<void> {
   const testSuitePaths = await collectTestSuitePaths(positionals);
 
   logger.info(`Bundling testSuites with frida-test agent...`);
-  const agentBundle = await bundleAgent(testSuitePaths, values.keep);
+  const agentBundle = await bundleAgent(testSuitePaths, { keep: values.keep, noCache: values["no-cache"] });
 
   logger.info(`Resolving devices...`);
   const device = await resolveDevice(deviceSelector);
@@ -195,31 +228,27 @@ async function main(): Promise<void> {
       await sleep(delay * 1000);
     }
 
-    let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      if (timeout > 0) {
-        timerId = globalThis.setTimeout(() => {
-          reject(new Error(`Test execution timed out after ${timeout} second(s)`));
-        }, timeout * 1000);
-      }
-    });
+    await runOnceAndReport(runner, timeout, values.out);
 
-    let runSummary;
-    try {
-      const testsPromise = runner.runTests();
-      testsPromise.catch(() => {});
-      runSummary = await Promise.race([testsPromise, timeoutPromise]);
-    } finally {
-      if (timerId) globalThis.clearTimeout(timerId);
+    if (values.watch) {
+      await new Promise<void>((resolve) => {
+        const loop = startWatchLoop({
+          srcPaths: positionals,
+          runner,
+          bundleOptions: { keep: values.keep, noCache: values["no-cache"] },
+          runAndReport: (r) => runOnceAndReport(r, timeout, values.out),
+        });
+
+        const onSigint = (): void => {
+          process.off("SIGINT", onSigint);
+          console.log(chalk.dim("\nStopping watch mode..."));
+          loop.stop().then(resolve, resolve);
+        };
+        process.on("SIGINT", onSigint);
+
+        console.log(chalk.dim(`\nWatching ${positionals.join(", ")} for changes... (press Ctrl+C to stop)`));
+      });
     }
-
-    if (values.out) {
-      await writeRunSummaryJson(runSummary, values.out);
-    }
-
-    printSummary(runSummary);
-
-    process.exitCode = exitCodeFor(runSummary);
   } finally {
     await runner.dispose();
   }

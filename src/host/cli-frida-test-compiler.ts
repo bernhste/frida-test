@@ -10,6 +10,8 @@ const usage = `
 
   Options:
     -o, --out <path>                Path of the output file for the compiled agent bundle (default: stdout)
+    -k, --keep                      Keep the generated agent bundle in .frida-test-cache/
+    --no-cache                      Skip the agent bundle cache and always recompile
     -h, --help                      Show this help message
 `;
 
@@ -24,6 +26,8 @@ async function main(): Promise<void> {
     allowPositionals: true,
     options: {
       out: { type: "string", short: "o" },
+      keep: { type: "boolean", short: "k", default: false },
+      "no-cache": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -39,7 +43,7 @@ async function main(): Promise<void> {
 
   const testSuitePaths = await collectTestSuitePaths(positionals);
 
-  const bundle = await bundleAgent(testSuitePaths);
+  const bundle = await bundleAgent(testSuitePaths, { keep: values.keep, noCache: values["no-cache"] });
 
   if (values.out) {
     await writeFile(values.out, bundle, "utf8");
