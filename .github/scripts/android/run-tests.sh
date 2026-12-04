@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-npm run test:integration:android -- -o test-results.json > test-output-android.log 2>&1
+# frida-test aborts after 600 s (its -t); `timeout` ends a run whose cleanup hangs too, e.g. unloading the script
+# from a crashed target, so the logcat dump below still runs within the job's time limit.
+RUN_TIMEOUT=660
+
+timeout --kill-after=30 "$RUN_TIMEOUT" npm run test:integration:android -- -o test-results.json > test-output-android.log 2>&1
 status=$?
 
 cat test-output-android.log
@@ -13,4 +17,24 @@ cat test-output-android.log
   echo '```'
 } >> "$GITHUB_STEP_SUMMARY"
 
-exit $status
+if [ "$status" -ne 0 ]; then
+  # a crashed target only shows up in logcat; frida-test itself just reports "Script was destroyed unexpectedly"
+  echo "Tests failed (exit $status), saving thread stacks and logcat to logcat-android.txt"
+  {
+    echo "===== thread stacks of the target app ====="
+    for pid in $(adb shell pidof com.android.settings | tr -d '\r'); do
+      echo "--- PID $pid, Java ---"
+      adb shell debuggerd -j "$pid"
+      echo "--- PID $pid, native ---"
+      adb shell debuggerd -b "$pid"
+    done
+    echo "===== crash buffer ====="
+    adb logcat -d -b crash
+    echo "===== tombstones ====="
+    adb shell 'ls -l /data/tombstones/ 2>/dev/null; for f in $(ls -t /data/tombstones/tombstone_* 2>/dev/null | head -1); do cat "$f"; done'
+    echo "===== main, system and events buffers ====="
+    adb logcat -d -b main,system,events
+  } > logcat-android.txt 2>&1
+fi
+
+exit "$status"

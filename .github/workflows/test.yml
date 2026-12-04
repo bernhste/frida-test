@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# a newer push to the same branch or tag replaces the run of an older one
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unit:
     name: Unit tests
@@ -65,6 +70,17 @@ jobs:
           pkg=$(readlink -f frida-test/*.tgz)
           npm install -g --allow-scripts=frida "$pkg"
 
+      # the frida-server of the installed frida's version; cached so most runs skip the GitHub releases download
+      - name: Get frida version
+        id: frida
+        run: echo "version=$(node -p "require('./node_modules/frida/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache frida-server
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/frida-test/frida-server
+          key: frida-server-${{ steps.frida.outputs.version }}-android-x86_64
+
       - name: Setup Android emulator environment
         uses: ./.github/actions/setup-android-emulator
         with:
@@ -98,4 +114,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-results-android
-          path: test-results.json
+          path: |
+            test-results.json
+            logcat-android.txt
+          if-no-files-found: ignore
