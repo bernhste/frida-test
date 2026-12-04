@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { bundleAgent } from "./bundler.js";
 import { collectTestSuitePaths } from "./collector.js";
 import { resolveDevice, type DeviceSelector } from "./device.js";
+import { exitCodeFor } from "./exit-code.js";
 import { logger } from "./logger.js";
 import { writeRunSummaryJson } from "./reporter/json.js";
 import { printSummary } from "./reporter/summary.js";
@@ -217,6 +218,8 @@ async function main(): Promise<void> {
     }
 
     printSummary(runSummary);
+
+    process.exitCode = exitCodeFor(runSummary);
   } finally {
     await runner.dispose();
   }

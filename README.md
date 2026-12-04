@@ -194,6 +194,15 @@ frida-test [options] <dir...>
 | `-v, --verbose` | Enable verbose logging |
 | `-h, --help` | Shows the help message |
 
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Every test passed (also when there are 0 tests) |
+| `1` | At least one test failed, or the run itself failed (bad arguments, the target couldn't be attached, the script was destroyed unexpectedly, the `-t` timeout was hit) |
+
+`frida-test` uses the same exit code for both a failing run and a failed run, so a CI job only needs to check whether the command exited non-zero.
+
 ### `frida-test` Examples
 
 ```sh
