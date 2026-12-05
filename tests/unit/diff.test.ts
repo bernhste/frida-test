@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@jest/globals";
+import { formatValue } from "../../src/agent-runtime/format.js";
 import { diffLines, formatErrorDiff } from "../../src/host/reporter/diff.js";
 
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
@@ -56,5 +57,41 @@ describe("formatErrorDiff", () => {
     const lines = strip(formatErrorDiff({ message: "m", expected: long, actual: "x" }));
     expect(lines.slice(0, 4)).toEqual(["- Expected", "+ Received", "", "- 0"]);
     expect(lines.at(-1)).toBe("+ x");
+  });
+});
+
+// The agent formats the values of a failed comparison (src/agent-runtime/format.ts, plain TypeScript); the host diffs them.
+describe("formatErrorDiff of values formatted by the agent", () => {
+  const diffOf = (expected: unknown, actual: unknown, options?: { omitUndefinedProperties?: boolean }) =>
+    strip(formatErrorDiff({ message: "m", expected: formatValue(expected, options), actual: formatValue(actual, options) }));
+
+  it("shows only real differences when undefined properties are left out, as toEqual ignores them", () => {
+    expect(diffOf({ type: "int", value: 43 }, { type: "int", value: 42, name: undefined }, { omitUndefinedProperties: true })).toEqual([
+      "- Expected",
+      "+ Received",
+      "",
+      "  {",
+      '    type: "int",',
+      "-   value: 43,",
+      "+   value: 42,",
+      "  }",
+    ]);
+  });
+
+  it("leaves out undefined properties at any depth, in objects inside arrays too", () => {
+    expect(formatValue({ a: { b: undefined, c: 1 }, list: [{ d: undefined }] }, { omitUndefinedProperties: true })).toBe(
+      "{\n  a: {\n    c: 1,\n  },\n  list: [\n    {},\n  ],\n}",
+    );
+  });
+
+  it("keeps undefined where it is the value compared: the top-level value, array items, Map values", () => {
+    const options = { omitUndefinedProperties: true };
+    expect(formatValue(undefined, options)).toBe("undefined");
+    expect(formatValue([undefined, 1], options)).toBe("[\n  undefined,\n  1,\n]");
+    expect(formatValue(new Map([["k", undefined]]), options)).toBe('Map {\n  "k" => undefined,\n}');
+  });
+
+  it("keeps undefined properties by default, for matchers that do not ignore them", () => {
+    expect(diffOf({ a: 1, b: undefined }, { a: 1 })).toEqual(["- Expected", "+ Received", "", "  {", "    a: 1,", "-   b: undefined,", "  }"]);
   });
 });

@@ -17,4 +17,10 @@ describe("Other", () => {
   it("is filtered out by name", () => {});
 });
 
+describe("Values", () => {
+  it("diffs only what toEqual compares", () => {
+    expect({ type: "int", value: 42, name: undefined } as object).toEqual({ type: "int", value: 43 });
+  });
+});
+
 export {};

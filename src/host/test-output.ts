@@ -22,6 +22,25 @@ export function resolveLocation(location: SourceLocation, projectRoot: string, c
   return { ...location, file: resolveSourceFile(location.file, projectRoot, cwd) };
 }
 
+/**
+ * A stack frame whose location is a path as the bundle's source map names it (starting with `./` or `../`), in QuickJS
+ * (`at fn (file:line:col)`) and V8 (`at fn (file:line:col)` or `at file:line:col`) form.
+ */
+const SOURCE_MAP_FRAME = /^(\s*at (?:.*\()?)(\.\.?[\\/][^\s()]*)(:\d+:\d+\)?\s*)$/;
+
+/**
+ * `stack` with the source-map paths of its frames resolved like test file paths (see `resolveSourceFile`), so they match
+ * `location.file`. Other lines, the message's and frames without such a path (e.g. `at f (matchers.ts:51:5)`), are kept.
+ */
+export function resolveStack(stack: string, projectRoot: string, cwd?: string): string {
+  return stack
+    .split("\n")
+    .map((line) =>
+      line.replace(SOURCE_MAP_FRAME, (_, head: string, file: string, tail: string) => head + resolveSourceFile(file, projectRoot, cwd) + tail),
+    )
+    .join("\n");
+}
+
 const keyOf = (testPath: readonly string[]): string => JSON.stringify(testPath);
 
 /**
@@ -97,8 +116,12 @@ export class OutputCursor {
   }
 }
 
-/** Resolves the file of every `location` in `result` (see `resolveSourceFile`), in place. */
+/**
+ * Resolves the file of every `location` in `result` (see `resolveSourceFile`), and the paths in every error stack (see
+ * `resolveStack`), in place.
+ */
 export function resolveLocations(result: TestResult, projectRoot: string, cwd?: string): void {
   if (result.location !== undefined) result.location = resolveLocation(result.location, projectRoot, cwd);
+  if (result.error?.stack !== undefined) result.error = { ...result.error, stack: resolveStack(result.error.stack, projectRoot, cwd) };
   for (const child of result.children ?? []) resolveLocations(child, projectRoot, cwd);
 }

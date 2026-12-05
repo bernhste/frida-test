@@ -93,7 +93,7 @@ To keep one crashing or blocking file from taking the others with it, run with [
 | Matcher | Description |
 | --- | --- |
 | `.toBe(value)` | Strict equality (`===`) |
-| `.toEqual(value)` | Deep equality |
+| `.toEqual(value)` | Deep equality; properties whose value is `undefined` are ignored |
 | `.toBeTruthy()` | Value is truthy |
 | `.toBeFalsy()` | Value is falsy |
 | `.toBeNull()` | Value is strictly `null` |
@@ -122,7 +122,11 @@ To keep one crashing or blocking file from taking the others with it, run with [
 > [!NOTE]
 > `frida-test` tests itself. So for examples of all matchers and more, have a look at the `*.test.ts` files located in the [test folder](./tests/).
 
-When a matcher that compares two values fails (`toBe`, `toEqual`, `toMatch`, `toMatchObject`, `toHaveProperty` with a value, and the `toHaveBeenCalledWith` family), `frida-test` prints a line diff of the expected and received values under the error, as Jest does. The values are printed one property per line with sorted keys, and keep what `JSON.stringify` loses: `undefined`, `NaN`, `-0`, `Map`, `Set`, `ArrayBuffer` (as hex bytes), circular references, and Frida's `NativePointer`, `Int64` and `UInt64` (as `ptr("0x…")`, `int64("…")`, `uint64("…")`). A negated assertion (`.not`) has no diff. Assertion failures are thrown as `AssertionError`, a subclass of `Error`.
+The matchers that compare deeply (`toEqual`, `toMatchObject`, `toContainEqual`, `toHaveProperty` with a value, and the `toHaveBeenCalledWith` family) compare values that hold their value internally, without own enumerable properties, by value: Frida's `NativePointer` (by address, with `.equals()`), `Int64` and `UInt64` (by value), and `ArrayBuffer` and `DataView` (by their bytes). Values of different types are never equal, so `ptr(1)` does not equal `int64(1)`. A pointer is compared by its address, not by the memory it points to. `Module` and `DebugSymbol` are compared by their fields, in QuickJS as in V8. Errors are compared by `name` and `message` besides their own properties, not by where they were created.
+
+Wrappers from `frida-java-bridge` and `frida-objc-bridge` stand for live objects in the VM, and are equal when they refer to the same object: Java objects as JNI `IsSameObject` tells (two wrappers of one object, e.g. after `Java.cast()`, are equal although their JNI references differ), Java classes (`Java.use()`) when they are the same class, and ObjC objects by their `handle`. Their contents are not compared, as that would run the app's `equals()` or `isEqual:` inside the assertion: two distinct `java.lang.String`s with the same text are not equal. To compare contents, do so explicitly, e.g. `expect(a.equals(b)).toBe(true)` or `expect(a.toString()).toBe(b.toString())`. As two wrappers of one object are different JavaScript objects, use `toEqual`, not `toBe`, to check that they refer to the same object.
+
+When a matcher that compares two values fails (`toBe`, `toEqual`, `toMatch`, `toMatchObject`, `toHaveProperty` with a value, and the `toHaveBeenCalledWith` family), `frida-test` prints a line diff of the expected and received values under the error, as Jest does. The values are printed one property per line with sorted keys, and keep what `JSON.stringify` loses: `undefined`, `NaN`, `-0`, `Map`, `Set`, `ArrayBuffer` and `DataView` (as hex bytes), circular references, and Frida's `NativePointer`, `Int64` and `UInt64` (as `ptr("0x…")`, `int64("…")`, `uint64("…")`). For the matchers that ignore properties whose value is `undefined` (`toEqual`, `toHaveProperty` with a value, and the `toHaveBeenCalledWith` family), those properties are left out of both values, so the diff shows only the differences that made the assertion fail; `undefined` is still printed where it is the value compared, such as an array item or the value itself. A negated assertion (`.not`) has no diff. Assertion failures are thrown as `AssertionError`, a subclass of `Error`. The console prints a failure's message once, then the diff, then the frames of its stack.
 
 ### Modifiers
 
@@ -313,7 +317,8 @@ Each node may also carry:
 
 - `location`: where the test or `describe()` was declared, as `{ file, line, column }`, with `file` relative to the current directory. It points at the call in the `*.test.ts` file, also when a test is declared through a helper in another file.
 - `output`: on a test, what it logged with `console.*`, including from its `beforeEach`/`afterEach` hooks, as `{ level, text }` entries (`level` is `info` for `console.log`, `warning` for `console.warn` and `error` for `console.error`). At most 1000 lines per test are kept. Output is assigned to the test that was running when it arrived, so a line logged later by a callback (an `Interceptor` hook, a timer) belongs to whichever test is running then, or to none.
-- `error.matcher`, `error.expected`, `error.actual`: for a failed comparison, the matcher and the two values, formatted as in the printed diff.
+- `error.stack`: the error's stack, as the runtime formats it (QuickJS and V8 differ), with the paths of its frames relative to the current directory like `location.file`, so editors and CI can link both the same way. Frames whose path the source map gives without a directory are kept as they are. The console output prints the same frames.
+- `error.matcher`, `error.expected`, `error.actual`: for a failed comparison, the matcher and the two values, formatted as in the printed diff (without the `undefined` properties the matcher ignores).
 
 ### Streaming Results
 

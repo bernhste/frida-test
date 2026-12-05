@@ -8,11 +8,19 @@ const MAX_BYTES = 64;
 const INDENT = "  ";
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
-export function formatValue(value: unknown): string {
-  return format(value, "", [], 0);
+export interface FormatOptions {
+  /**
+   * Leave out the properties of objects whose value is undefined, for matchers that ignore them (toEqual), so a diff
+   * shows only the differences that made the assertion fail. Array items and Map values are kept.
+   */
+  omitUndefinedProperties?: boolean;
 }
 
-function format(value: unknown, indent: string, seen: object[], depth: number): string {
+export function formatValue(value: unknown, options: FormatOptions = {}): string {
+  return format(value, "", [], 0, options);
+}
+
+function format(value: unknown, indent: string, seen: object[], depth: number, options: FormatOptions): string {
   switch (typeof value) {
     case "undefined":
       return "undefined";
@@ -34,11 +42,14 @@ function format(value: unknown, indent: string, seen: object[], depth: number): 
   const obj = value as object;
   const frida = formatFridaValue(obj);
   if (frida !== undefined) return frida;
+  const fridaFields = fridaRecord(obj);
+  if (fridaFields !== undefined) return `${fridaFields.type} ${format(fridaFields.fields, indent, seen, depth, options)}`;
   if (obj instanceof Date) return Number.isNaN(obj.getTime()) ? "Date(Invalid)" : `Date(${obj.toISOString()})`;
   if (obj instanceof RegExp) return obj.toString();
   if (obj instanceof Error) return `[${obj.name}: ${obj.message}]`;
   if (obj instanceof ArrayBuffer) return `ArrayBuffer ${formatBytes(new Uint8Array(obj))}`;
-  if (ArrayBuffer.isView(obj) && !(obj instanceof DataView)) {
+  if (obj instanceof DataView) return `DataView ${formatBytes(new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength))}`;
+  if (ArrayBuffer.isView(obj)) {
     return `${obj.constructor.name} [${Array.from(obj as unknown as ArrayLike<number | bigint>, (n) => (typeof n === "bigint" ? `${n}n` : String(n))).join(", ")}]`;
   }
 
@@ -46,7 +57,7 @@ function format(value: unknown, indent: string, seen: object[], depth: number): 
   if (depth >= MAX_DEPTH) return Array.isArray(obj) ? "[Array]" : `[${constructorName(obj) ?? "Object"}]`;
   const nextSeen = [...seen, obj];
   const inner = indent + INDENT;
-  const nested = (v: unknown): string => format(v, inner, nextSeen, depth + 1);
+  const nested = (v: unknown): string => format(v, inner, nextSeen, depth + 1, options);
 
   if (Array.isArray(obj)) {
     return block("[", "]", "", limit(obj.map(nested), obj.length), indent);
@@ -61,8 +72,10 @@ function format(value: unknown, indent: string, seen: object[], depth: number): 
 
   const name = constructorName(obj);
   const prefix = name === undefined || name === "Object" ? "" : `${name} `;
-  const keys = Object.keys(obj).sort();
   const record = obj as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((key) => !options.omitUndefinedProperties || record[key] !== undefined)
+    .sort();
   const entries = keys.slice(0, MAX_ITEMS).map((key) => `${IDENTIFIER.test(key) ? key : JSON.stringify(key)}: ${nested(record[key])}`);
   return block(`${prefix}{`, "}", `${prefix}{}`, limit(entries, keys.length), indent);
 }
@@ -95,14 +108,65 @@ function isMockLike(value: object): boolean {
   return "mock" in value && typeof (value as { mock?: unknown }).mock === "object";
 }
 
-/** Frida's value types, recognised only when the runtime defines them. */
-function formatFridaValue(obj: object): string | undefined {
+const FRIDA_VALUE_TYPES = ["NativePointer", "Int64", "UInt64"] as const;
+export type FridaValueType = (typeof FRIDA_VALUE_TYPES)[number];
+
+/**
+ * Which of Frida's value types `obj` is, if any (subclasses such as NativeFunction count as NativePointer). They hold
+ * their value internally, without own enumerable keys. Recognised only when the runtime defines them: the agent runtime
+ * declares Frida's globals itself rather than depending on them being there.
+ */
+export function fridaValueType(obj: object): FridaValueType | undefined {
   const g = globalThis as Record<string, unknown>;
-  const isInstance = (name: string): boolean =>
-    typeof g[name] === "function" && obj instanceof (g[name] as abstract new (...args: never[]) => unknown);
-  if (isInstance("NativePointer")) return `ptr("${obj.toString()}")`;
-  if (isInstance("Int64")) return `int64("${obj.toString()}")`;
-  if (isInstance("UInt64")) return `uint64("${obj.toString()}")`;
+  return FRIDA_VALUE_TYPES.find((name) => typeof g[name] === "function" && obj instanceof (g[name] as abstract new (...args: never[]) => unknown));
+}
+
+const FRIDA_VALUE_FORMAT: Record<FridaValueType, string> = { NativePointer: "ptr", Int64: "int64", UInt64: "uint64" };
+
+/** Frida's data objects whose fields QuickJS exposes as getters on their prototype, and V8 as own properties. */
+const FRIDA_RECORD_FIELDS = {
+  Module: ["name", "base", "size", "path", "version"],
+  DebugSymbol: ["address", "name", "moduleName", "fileName", "lineNumber", "column"],
+} as const;
+
+/**
+ * A Module or DebugSymbol as a plain object of its fields, so it compares and prints alike in both runtimes: in QuickJS
+ * it has no own keys. Fields the runtime does not define are left out.
+ */
+export function fridaRecord(obj: object): { type: string; fields: Record<string, unknown> } | undefined {
+  const g = globalThis as Record<string, unknown>;
+  for (const [type, names] of Object.entries(FRIDA_RECORD_FIELDS)) {
+    const ctor = g[type];
+    if (typeof ctor !== "function" || !(obj instanceof (ctor as abstract new (...args: never[]) => unknown))) continue;
+    const record = obj as Record<string, unknown>;
+    const fields: Record<string, unknown> = {};
+    for (const name of names) if (name in obj) fields[name] = record[name];
+    return { type, fields };
+  }
+  return undefined;
+}
+
+/**
+ * The kind of a frida-java-bridge or frida-objc-bridge wrapper, recognised by shape since the agent runtime does not
+ * depend on the bridges: a Java object (`$h`, `$isSameObject()`), a Java class (`Java.use()`, whose `$h` is null), or
+ * an ObjC object or class (`handle`, `$kind`, `equals()`). Each stands for a live object in the VM.
+ */
+export type BridgeObjectKind = "java-object" | "java-class" | "objc";
+
+export function bridgeObjectKind(obj: object): BridgeObjectKind | undefined {
+  const wrapper = obj as Record<string, unknown>;
+  if (typeof safely(() => wrapper.$className) !== "string") return undefined;
+  if (typeof safely(() => wrapper.$isSameObject) === "function") return safely(() => wrapper.$h) == null ? "java-class" : "java-object";
+  const handle = safely(() => wrapper.handle);
+  const isPointer = typeof handle === "object" && handle !== null && fridaValueType(handle) === "NativePointer";
+  if (isPointer && typeof safely(() => wrapper.$kind) === "string" && typeof safely(() => wrapper.equals) === "function") return "objc";
+  return undefined;
+}
+
+/** Frida's value types, and Java and ObjC wrappers. */
+function formatFridaValue(obj: object): string | undefined {
+  const type = fridaValueType(obj);
+  if (type !== undefined) return `${FRIDA_VALUE_FORMAT[type]}("${obj.toString()}")`;
   // Java and ObjC wrappers: printing their fields would call into the VM for every property; their class name and
   // toString() / description identify them.
   const className = safely(() => (obj as { $className?: unknown }).$className);

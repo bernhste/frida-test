@@ -8,6 +8,20 @@ export const STATUS_SYMBOLS: Record<TestStatus, string> = {
   skipped: "➖",
 };
 
+/**
+ * `stack` without its leading lines that repeat `message`, which is printed above it: GumJS stacks start with it, after
+ * the error's name (`Error: ...`, `AssertionError: ...`). A stack that does not start with the message is kept whole.
+ */
+export function stackFrames(stack: string, message: string): string {
+  const name = /^[A-Za-z_$][\w$.]*(?=:|\n|$)/.exec(stack)?.[0];
+  const headers = name === undefined ? [message] : [`${name}: ${message}`, ...(message === "" ? [name] : []), message];
+  for (const header of headers) {
+    if (stack === header) return "";
+    if (stack.startsWith(`${header}\n`)) return stack.slice(header.length + 1);
+  }
+  return stack;
+}
+
 function printTestResult(node: TestResult, depth: number = 0): void {
   const indent = "  ".repeat(depth);
   const symbol = STATUS_SYMBOLS[node.status] || "?";
@@ -21,8 +35,9 @@ function printTestResult(node: TestResult, depth: number = 0): void {
     if (diff.length > 0) {
       console.error(diff.map((line) => (line === "" ? "" : `${errorIndent}${line}`)).join("\n"));
     }
-    if (node.error.stack) {
-      console.error(`${errorIndent}${node.error.stack.replace(/\n/g, `\n${errorIndent}`)}`);
+    const frames = node.error.stack ? stackFrames(node.error.stack, node.error.message) : "";
+    if (frames) {
+      console.error(`${errorIndent}${frames.replace(/\n/g, `\n${errorIndent}`)}`);
     }
   }
 

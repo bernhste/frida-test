@@ -1,6 +1,6 @@
 {
   "name": "frida-test",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "type": "module",
   "license": "GPL-3.0-only",
   "homepage": "https://github.com/bernhste/frida-test/blob/main/README.md",
@@ -66,6 +66,7 @@
     "@swc/jest": "^0.2.39",
     "@types/frida-gum": "^19.14.0",
     "@types/node": "^26.6.11",
+    "frida-java-bridge": "^7.1.0",
     "jest": "^30.5.2",
     "rimraf": "^6.1.4",
     "typescript": "^7.0.2"

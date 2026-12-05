@@ -441,11 +441,36 @@ describe("Basic Matcher", () => {
     });
     it("should format values JSON loses, and Frida's own types", () => {
       const error = failureOf(() =>
-        expect({ m: new Map([["k", 1]]), s: new Set([1]), u: undefined, n: NaN, z: -0, p: ptr("0x1234"), i: int64(-5) } as unknown).toEqual({}),
+        expect({ m: new Map([["k", 1]]), s: new Set([1]), u: [undefined], n: NaN, z: -0, p: ptr("0x1234"), i: int64(-5) } as unknown).toEqual({}),
       );
       expect(error.actual).toBe(
-        '{\n  i: int64("-5"),\n  m: Map {\n    "k" => 1,\n  },\n  n: NaN,\n  p: ptr("0x1234"),\n  s: Set {\n    1,\n  },\n  u: undefined,\n  z: -0,\n}',
+        '{\n  i: int64("-5"),\n  m: Map {\n    "k" => 1,\n  },\n  n: NaN,\n  p: ptr("0x1234"),\n  s: Set {\n    1,\n  },\n  u: [\n    undefined,\n  ],\n  z: -0,\n}',
       );
+    });
+    it("should leave out the undefined properties that toEqual and the mock matchers ignore", () => {
+      const error = failureOf(() => expect({ type: "int", value: 42, name: undefined } as object).toEqual({ type: "int", value: 43 }));
+      expect(error.expected).toBe('{\n  type: "int",\n  value: 43,\n}');
+      expect(error.actual).toBe('{\n  type: "int",\n  value: 42,\n}');
+      const nested = failureOf(() => expect({ a: { b: undefined, c: 1 } } as object).toEqual({ a: { c: 2, d: undefined } }));
+      expect(nested.expected).toBe("{\n  a: {\n    c: 2,\n  },\n}");
+      expect(nested.actual).toBe("{\n  a: {\n    c: 1,\n  },\n}");
+      const mock = fn();
+      mock({ flags: 1, mode: undefined });
+      const expectedArgs = "[\n  {\n    flags: 2,\n  },\n]";
+      const actualArgs = "[\n  {\n    flags: 1,\n  },\n]";
+      expect(failureOf(() => expect(mock).toHaveBeenCalledWith({ flags: 2 }))).toMatchObject({ expected: expectedArgs, actual: actualArgs });
+      expect(failureOf(() => expect(mock).toHaveBeenLastCalledWith({ flags: 2 }))).toMatchObject({ expected: expectedArgs, actual: actualArgs });
+      expect(failureOf(() => expect(mock).toHaveBeenNthCalledWith(1, { flags: 2 }))).toMatchObject({ expected: expectedArgs, actual: actualArgs });
+      expect(failureOf(() => expect({ a: { b: undefined, c: 1 } }).toHaveProperty("a", { c: 2 }))).toMatchObject({
+        expected: "{\n  c: 2,\n}",
+        actual: "{\n  c: 1,\n}",
+      });
+    });
+    it("should keep undefined where it is the value compared", () => {
+      expect(failureOf(() => expect<unknown>(undefined).toEqual(1))).toMatchObject({ expected: "1", actual: "undefined" });
+      expect(failureOf(() => expect<unknown[]>([undefined, 1]).toEqual([undefined, 2])).actual).toBe("[\n  undefined,\n  1,\n]");
+      // toMatchObject requires an expected property to exist, so an undefined one is a real difference.
+      expect(failureOf(() => expect({ a: 1 } as object).toMatchObject({ a: 1, b: undefined })).expected).toBe("{\n  a: 1,\n  b: undefined,\n}");
     });
     it("should format binary data and circular references", () => {
       const circular: Record<string, unknown> = { name: "loop" };

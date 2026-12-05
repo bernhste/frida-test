@@ -3,7 +3,10 @@
 // - with -g/--test-name-pattern, runs only the tests whose full name matches, and skips the hooks of the others,
 // - with --reporter ndjson, streams one JSON record per line to stdout, and prints for people to stderr,
 // - reports where each test was declared and what it logged, in the records and the JSON report,
-// - reports the expected and received values of a failed comparison, and prints their diff.
+// - reports the expected and received values of a failed comparison, without the undefined properties toEqual ignores,
+//   and prints their diff,
+// - reports and prints error stacks with paths relative to the current directory, like `location.file`, and prints a
+//   failure's message only once.
 //
 // Usage: node tests/integration/cli/reporting.mjs <frida-test device options> -f <target>
 //   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
@@ -88,6 +91,20 @@ const cases = [
       // Errors, and their diffs, are printed to stderr.
       assert.match(stderr, /- Expected\n\s*\+ Received/);
       assert.match(stderr, /-\s+"c",\n\s*\+\s+"b",/);
+
+      const values = findTest(report, "diffs only what toEqual compares");
+      assert.equal(values.error.expected, '{\n  type: "int",\n  value: 43,\n}');
+      assert.equal(values.error.actual, '{\n  type: "int",\n  value: 42,\n}');
+      assert.doesNotMatch(stderr, /name: undefined/, "the diff must not show the undefined property toEqual ignores");
+
+      // The test's own frame in the stack has the same path as its location, in the report and in the output.
+      const testFrame = new RegExp(`^\\s+at .*?\\(?${fixture.replace(/[.\\/]/g, "\\$&")}:10:\\d+\\)?$`, "m");
+      assert.match(failed.error.stack, testFrame, `error.stack:\n${failed.error.stack}`);
+      assert.doesNotMatch(failed.error.stack, /\(\.\.\/|at \.\.\//, `no frame may keep a source-map path:\n${failed.error.stack}`);
+      // The report's stack still starts with the error's message; the output prints the message once.
+      assert.ok(failed.error.stack.includes(failed.error.message), "the JSON report's stack keeps its message");
+      assert.match(stderr, testFrame);
+      assert.equal(stderr.split(" to equal ").length, 3, "each failure's message is printed once, not again with its stack");
     },
   ],
   [
@@ -95,7 +112,7 @@ const cases = [
     async () => {
       const { code, stdout, stderr, report } = await runCli([fixture, "-g", "reporting .* test$", "--reporter", "ndjson"]);
       assert.equal(code, 0, "expected exit code 0: the failing test is filtered out");
-      assert.deepEqual([report.total, report.passed, report.skipped], [3, 1, 2]);
+      assert.deepEqual([report.total, report.passed, report.skipped], [4, 1, 3]);
       assert.equal(findTest(report, "is filtered out by name")?.status, "skipped");
 
       const records = stdout
@@ -110,6 +127,7 @@ const cases = [
           ["Reporting › logs from the test", "passed"],
           ["Reporting › SSL › fails with a diff", "skipped"],
           ["Other › is filtered out by name", "skipped"],
+          ["Values › diffs only what toEqual compares", "skipped"],
         ],
       );
       const output = records.filter((record) => record.type === "output");

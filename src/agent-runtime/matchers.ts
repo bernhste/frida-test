@@ -1,4 +1,4 @@
-import { formatValue } from "./format.js";
+import { bridgeObjectKind, formatValue, fridaRecord, fridaValueType, type BridgeObjectKind } from "./format.js";
 import { isMock, type Mock } from "./mock.js";
 
 export type Containable<T> = T extends readonly (infer U)[] ? U : T extends ReadonlySet<infer U> ? U : T extends string ? string : never;
@@ -52,8 +52,9 @@ export class AssertionError extends Error {
     this.name = "AssertionError";
     if (comparison !== undefined) {
       this.matcher = comparison.matcher;
-      this.expected = formatValue(comparison.expected);
-      this.actual = formatValue(comparison.actual);
+      const options = { omitUndefinedProperties: comparison.ignoresUndefinedProperties };
+      this.expected = formatValue(comparison.expected, options);
+      this.actual = formatValue(comparison.actual, options);
     }
   }
 }
@@ -62,6 +63,8 @@ interface Comparison {
   matcher: string;
   expected: unknown;
   actual: unknown;
+  /** The matcher compares with deepEqual, which ignores properties whose value is undefined: leave them out of the diff. */
+  ignoresUndefinedProperties?: boolean;
 }
 
 /** JSON.stringify for messages, which can't fail: values it rejects (circular, BigInt) are formatted instead. */
@@ -78,9 +81,85 @@ const assert = (condition: boolean, message: string): void => {
   if (!condition) throw new AssertionError(message);
 };
 
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
+const viewBytes = (view: DataView): Uint8Array => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+
+type BridgeObject = { $isSameObject(other: object): boolean; class: BridgeObject; equals(other: object): boolean };
+
+/**
+ * Whether two bridge wrappers of the same kind refer to the same object in the VM: the same Java object (JNI
+ * IsSameObject, as their references may differ), the same Java class, or the same ObjC object (by handle). Not whether
+ * their contents are equal, which would mean running the app's equals() / isEqual: inside an assertion.
+ */
+function sameBridgeObject(a: object, b: object, kind: BridgeObjectKind): boolean {
+  const wa = a as BridgeObject;
+  const wb = b as BridgeObject;
+  switch (kind) {
+    case "java-object":
+      return wa.$isSameObject(wb);
+    case "java-class":
+      return wa.class.$isSameObject(wb.class);
+    case "objc":
+      return wa.equals(wb);
+  }
+}
+
+/**
+ * Equality of values that hold their value internally, so comparing their own enumerable keys would find any two of them
+ * equal, or reach into the VM: Frida's NativePointer, Int64 and UInt64, ArrayBuffer and DataView (by their bytes), and
+ * Java and ObjC bridge wrappers (by the object they refer to). Values of different types are not equal. Undefined when
+ * neither value is one of them.
+ */
+function valueEqual(a: object, b: object): boolean | undefined {
+  const bridgeA = bridgeObjectKind(a);
+  const bridgeB = bridgeObjectKind(b);
+  if (bridgeA !== undefined || bridgeB !== undefined) return bridgeA === bridgeB && sameBridgeObject(a, b, bridgeA!);
+  const fridaA = fridaValueType(a);
+  const fridaB = fridaValueType(b);
+  if (fridaA !== undefined || fridaB !== undefined) return fridaA === fridaB && (a as { equals(other: object): boolean }).equals(b);
+  if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
+    return a instanceof ArrayBuffer && b instanceof ArrayBuffer && sameBytes(new Uint8Array(a), new Uint8Array(b));
+  }
+  if (a instanceof DataView || b instanceof DataView) return a instanceof DataView && b instanceof DataView && sameBytes(viewBytes(a), viewBytes(b));
+  return undefined;
+}
+
+const isComparedByValue = (value: object): boolean =>
+  fridaValueType(value) !== undefined || value instanceof ArrayBuffer || value instanceof DataView || bridgeObjectKind(value) !== undefined;
+
+/**
+ * A Module or DebugSymbol as a plain object of its fields (see `fridaRecord`), other values as they are; undefined for
+ * two records of different types, which are not equal.
+ */
+function comparable(a: object, b: object): [object, object] | undefined {
+  const recordA = fridaRecord(a);
+  const recordB = fridaRecord(b);
+  if (recordA !== undefined && recordB !== undefined && recordA.type !== recordB.type) return undefined;
+  return [recordA?.fields ?? a, recordB?.fields ?? b];
+}
+
+/** An Error's name and message are own properties, but not enumerable ones: compare them besides its keys. */
+const errorsDiffer = (a: object, b: object): boolean =>
+  (a instanceof Error || b instanceof Error) && !(a instanceof Error && b instanceof Error && a.name === b.name && a.message === b.message);
+
+/** Where an error was created, which QuickJS adds to every Error as enumerable properties; not compared. */
+const ERROR_LOCATION_KEYS: ReadonlySet<string> = new Set(["fileName", "lineNumber", "columnNumber", "stack"]);
+
+/** The keys deepEqual and partialMatch compare: own enumerable ones, without an error's location. */
+const comparedKeys = (value: object): string[] =>
+  value instanceof Error ? Object.keys(value).filter((key) => !ERROR_LOCATION_KEYS.has(key)) : Object.keys(value);
+
 const deepEqual = (a: unknown, b: unknown, seen: Array<[unknown, unknown]> = []): boolean => {
   if (Object.is(a, b)) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+
+  const byValue = valueEqual(a, b);
+  if (byValue !== undefined) return byValue;
+  if (errorsDiffer(a, b)) return false;
+  if (fridaRecord(a) !== undefined || fridaRecord(b) !== undefined) {
+    const records = comparable(a, b);
+    return records !== undefined && deepEqual(records[0], records[1], seen);
+  }
 
   const tagA = Object.prototype.toString.call(a);
   const tagB = Object.prototype.toString.call(b);
@@ -117,8 +196,8 @@ const deepEqual = (a: unknown, b: unknown, seen: Array<[unknown, unknown]> = [])
 
   const ra = a as Record<string, unknown>;
   const rb = b as Record<string, unknown>;
-  const keysA = Object.keys(ra).filter((k) => ra[k] !== undefined);
-  const keysB = Object.keys(rb).filter((k) => rb[k] !== undefined);
+  const keysA = comparedKeys(ra).filter((k) => ra[k] !== undefined);
+  const keysB = comparedKeys(rb).filter((k) => rb[k] !== undefined);
   if (keysA.length !== keysB.length) return false;
   return keysA.every((k) => deepEqual(ra[k], rb[k], nextSeen));
 };
@@ -133,9 +212,14 @@ const partialMatch = (actual: unknown, expected: unknown, seen: Array<[unknown, 
   if (Object.is(actual, expected)) return true;
   if (typeof expected !== "object" || expected === null) return deepEqual(actual, expected);
   if (typeof actual !== "object" || actual === null) return false;
-  if (expected instanceof Date || expected instanceof RegExp || expected instanceof Map || expected instanceof Set) {
+  if (fridaRecord(actual) !== undefined || fridaRecord(expected) !== undefined) {
+    const records = comparable(actual, expected);
+    return records !== undefined && partialMatch(records[0], records[1], seen);
+  }
+  if (expected instanceof Date || expected instanceof RegExp || expected instanceof Map || expected instanceof Set || isComparedByValue(expected)) {
     return deepEqual(actual, expected);
   }
+  if (expected instanceof Error && errorsDiffer(actual, expected)) return false;
 
   if (seen.some(([sa, se]) => sa === actual && se === expected)) return true;
   const nextSeen: Array<[unknown, unknown]> = [...seen, [actual, expected]];
@@ -147,7 +231,7 @@ const partialMatch = (actual: unknown, expected: unknown, seen: Array<[unknown, 
 
   const ra = actual as Record<string, unknown>;
   const re = expected as Record<string, unknown>;
-  return Object.keys(re).every((key) => Object.hasOwn(ra, key) && partialMatch(ra[key], re[key], nextSeen));
+  return comparedKeys(re).every((key) => Object.hasOwn(ra, key) && partialMatch(ra[key], re[key], nextSeen));
 };
 
 function parseKeyPath(keyPath: KeyPath): Array<string | number> {
@@ -211,6 +295,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
         matcher: "toEqual",
         expected,
         actual,
+        ignoresUndefinedProperties: true,
       }),
 
     toBeTruthy: () => check(Boolean(actual), `Expected ${String(actual)} ${phrase} be truthy`),
@@ -286,7 +371,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
         hasValueArg
           ? `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}" with value ${stringify(valueArgs[0])} but got ${found ? stringify(value) : "no such property"}`
           : `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}"`,
-        hasValueArg && found ? { matcher: "toHaveProperty", expected: valueArgs[0], actual: value } : undefined,
+        hasValueArg && found ? { matcher: "toHaveProperty", expected: valueArgs[0], actual: value, ignoresUndefinedProperties: true } : undefined,
       );
     },
 
@@ -372,6 +457,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
               matcher: "toHaveBeenCalledWith",
               expected: calls.length > 1 ? calls.map(() => expected) : expected,
               actual: calls.length > 1 ? calls : calls[0],
+              ignoresUndefinedProperties: true,
             }
           : undefined,
       );
@@ -385,7 +471,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       compare(
         match,
         `Expected mock ${phrase} have last been called with ${stringify(expected)} but got ${calls.length > 0 ? stringify(last) : "no calls"}`,
-        calls.length > 0 ? { matcher: "toHaveBeenLastCalledWith", expected, actual: last } : undefined,
+        calls.length > 0 ? { matcher: "toHaveBeenLastCalledWith", expected, actual: last, ignoresUndefinedProperties: true } : undefined,
       );
     },
 
@@ -398,7 +484,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       compare(
         match,
         `Expected mock ${phrase} have been called on call ${n} with ${stringify(expected)} but got ${call !== undefined ? stringify(call) : "no such call"}`,
-        call !== undefined ? { matcher: "toHaveBeenNthCalledWith", expected, actual: call } : undefined,
+        call !== undefined ? { matcher: "toHaveBeenNthCalledWith", expected, actual: call, ignoresUndefinedProperties: true } : undefined,
       );
     },
   };

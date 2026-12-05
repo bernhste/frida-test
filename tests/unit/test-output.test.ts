@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import type { TestResult } from "../../src/host/protocol.js";
-import { MAX_OUTPUT_ENTRIES_PER_TEST, resolveLocations, resolveSourceFile, TestOutputCollector } from "../../src/host/test-output.js";
+import { MAX_OUTPUT_ENTRIES_PER_TEST, resolveLocations, resolveSourceFile, resolveStack, TestOutputCollector } from "../../src/host/test-output.js";
 
 describe("resolveSourceFile", () => {
   it("makes a source-map path relative to the current directory", () => {
@@ -21,6 +21,45 @@ describe("resolveSourceFile", () => {
     resolveLocations(tree, "/p", "/p");
     expect(tree.location?.file).toBe("x.test.ts");
     expect(tree.children?.[0].location).toEqual({ file: "x.test.ts", line: 2, column: 3 });
+  });
+});
+
+describe("resolveStack", () => {
+  it("makes the source-map paths of QuickJS and V8 frames relative to the current directory", () => {
+    const qjs = [
+      "Error: Expected 1 to be 2",
+      "    at AssertionError (matchers.ts:51:5)",
+      "    at compare (../../../.frida-test-cache/OfQOr1/matchers.ts:201:53)",
+      "    at <anonymous> (../../src/shared/utils.test.ts:79:39)",
+    ].join("\n");
+    expect(resolveStack(qjs, "/p", "/p")).toBe(
+      [
+        "Error: Expected 1 to be 2",
+        "    at AssertionError (matchers.ts:51:5)",
+        "    at compare (.frida-test-cache/OfQOr1/matchers.ts:201:53)",
+        "    at <anonymous> (src/shared/utils.test.ts:79:39)",
+      ].join("\n"),
+    );
+    const v8 = "AssertionError: x\n    at Object.toEqual (../../a/m.ts:210:7)\n    at ../../src/u.test.ts:7:85\n    at async run (../../a/r.ts:1:2)";
+    expect(resolveStack(v8, "/p", "/p/src")).toBe(
+      "AssertionError: x\n    at Object.toEqual (../a/m.ts:210:7)\n    at u.test.ts:7:85\n    at async run (../a/r.ts:1:2)",
+    );
+  });
+
+  it("leaves the message and frames that can't be mapped unchanged", () => {
+    const stack = "Error: see ../../x.ts:1:2 for details\n    at f (matchers.ts:51:5)\n    at native\n    at /abs/a.ts:1:1\n    at g (<anonymous>)";
+    expect(resolveStack(stack, "/p", "/p")).toBe(stack);
+  });
+
+  it("is applied to the errors in a result tree by resolveLocations", () => {
+    const tree: TestResult = {
+      name: "s",
+      status: "failed",
+      durationMs: 0,
+      children: [{ name: "t", status: "failed", durationMs: 0, error: { message: "m", stack: "Error: m\n    at ../../x.test.ts:2:3" } }],
+    };
+    resolveLocations(tree, "/p", "/p");
+    expect(tree.children?.[0].error).toEqual({ message: "m", stack: "Error: m\n    at x.test.ts:2:3" });
   });
 });
 

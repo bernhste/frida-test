@@ -59,6 +59,54 @@ describe("printTestSuiteResult", () => {
     expect(strip(out(err))).toContain("    Error: Expected 1 to be 2\n    - Expected\n    + Received\n\n    - 2\n    + 1");
   });
 
+  it("prints the message once: the stack's lines that repeat it are left out", () => {
+    const message = "Expected {\n  a: 1\n} to equal {\n  a: 2\n}";
+    const frames = "    at compare (matchers.ts:201:49)\n    at x.test.ts:7:85";
+    for (const header of ["Error", "AssertionError"]) {
+      err.mockClear();
+      printTestSuiteResult({
+        name: "s",
+        status: "failed",
+        testResult: { name: "t", status: "failed", durationMs: 1, error: { message, stack: `${header}: ${message}\n${frames}` } },
+      });
+      const printed = strip(out(err));
+      expect(printed.split("to equal")).toHaveLength(2);
+      expect(printed).toBe(
+        "    Error: Expected {\n  a: 1\n} to equal {\n  a: 2\n}\n" + "        at compare (matchers.ts:201:49)\n" + "        at x.test.ts:7:85",
+      );
+    }
+  });
+
+  it("prints the message, then the diff, then the stack's frames", () => {
+    printTestSuiteResult({
+      name: "s",
+      status: "failed",
+      testResult: {
+        name: "t",
+        status: "failed",
+        durationMs: 1,
+        error: { message: "Expected 1 to be 2", stack: "AssertionError: Expected 1 to be 2\n    at f (a.test.ts:1:1)", expected: "2", actual: "1" },
+      },
+    });
+    expect(strip(out(err))).toBe("    Error: Expected 1 to be 2\n    - Expected\n    + Received\n\n    - 2\n    + 1\n        at f (a.test.ts:1:1)");
+  });
+
+  it("keeps a stack that does not start with the message, and prints nothing for one that is only the message", () => {
+    printTestSuiteResult({
+      name: "s",
+      status: "failed",
+      testResult: { name: "t", status: "failed", durationMs: 1, error: { message: "boom", stack: "something else\n    at f (a.ts:1:1)" } },
+    });
+    expect(strip(out(err))).toBe("    Error: boom\n    something else\n        at f (a.ts:1:1)");
+    err.mockClear();
+    printTestSuiteResult({
+      name: "s",
+      status: "failed",
+      testResult: { name: "t", status: "failed", durationMs: 1, error: { message: "boom", stack: "Error: boom" } },
+    });
+    expect(strip(out(err))).toBe("    Error: boom");
+  });
+
   it("warns when a non-skipped suite has no results", () => {
     printTestSuiteResult({ name: "empty", status: "passed" });
     expect(strip(out(err))).toContain('No results for test suite "empty".');

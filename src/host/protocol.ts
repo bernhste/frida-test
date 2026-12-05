@@ -11,6 +11,10 @@ export type FailureReason = "timeout" | "crashed" | "incomplete";
 
 export interface TestError {
   message: string;
+  /**
+   * The error's stack. The agent sends it with the bundle's source-map paths; the host reports it with the paths of its
+   * frames relative to the current directory, like `SourceLocation.file`.
+   */
   stack?: string;
   /** The matcher that failed, when it compared two values (`toBe`, `toEqual`, `toMatch`, ...). */
   matcher?: string;
