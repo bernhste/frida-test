@@ -172,10 +172,16 @@ describe("bundleAgent", () => {
       require("node:fs").writeFileSync(args[args.length - 1], "// no header, no source map\n", "utf8");
       return Buffer.from("");
     });
-    const suite = await writeFixture("a.test.ts", "// v1");
-    await bundleAgent([suite]);
-    await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    const warn = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const suite = await writeFixture("a.test.ts", "// v1");
+      await bundleAgent([suite]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Could not list the source files of the agent bundle"));
+      await bundleAgent([suite]);
+      expect(execFileSync).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("gives different suites different cache entries", async () => {

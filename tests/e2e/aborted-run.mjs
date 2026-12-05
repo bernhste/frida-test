@@ -26,6 +26,9 @@ const targetArgs = process.argv.slice(2);
 // Well past the watchdog (300ms test timeout + 5s grace) plus cleanup, well short of the 600s default -t.
 const RUN_TIMEOUT_MS = 120_000;
 
+/** What the frida-test runs of the current check printed (stdout and stderr), shown if the check fails. */
+let cliOutput = "";
+
 /** Runs the CLI to completion; resolves with its exit code, output and JSON report. */
 async function runCli(args) {
   const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-e2e-"));
@@ -39,7 +42,7 @@ async function runCli(args) {
     let output = "";
     const onData = (chunk) => {
       output += chunk;
-      process.stdout.write(chunk.toString().replace(/^(?=.)/gm, "    | "));
+      cliOutput += chunk;
     };
     child.stdout.on("data", onData);
     child.stderr.on("data", onData);
@@ -105,7 +108,7 @@ const cases = [
   [
     "--pause keeps the target paused until fridaTest.resume()",
     async () => {
-      const { code, report } = await runCli(["--pause", path.join(fixtures, "suspended")]);
+      const { code, report } = await runCli(["--pause", path.join(fixtures, "pause")]);
       assert.equal(code, 0, "expected exit code 0");
       assert.equal(findTest(report, "resumes the target")?.status, "passed");
     },
@@ -119,13 +122,15 @@ if (!targetArgs.includes("-f") && !targetArgs.includes("--file")) {
 
 let failed = 0;
 for (const [name, run] of cases) {
-  console.log(`\n● ${name}`);
+  cliOutput = "";
   try {
     await run();
     console.log(`✓ ${name}`);
   } catch (error) {
     failed++;
     console.log(`✗ ${name}\n  ${error instanceof Error ? error.message : String(error)}`);
+    // The output of the frida-test runs of this check, which is only shown when it fails.
+    console.log(cliOutput.replace(/\n$/, "").replace(/^/gm, "    | "));
   }
 }
 

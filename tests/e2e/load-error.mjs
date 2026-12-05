@@ -42,6 +42,9 @@ describe("watch", () => {
 export {};
 `;
 
+/** What the frida-test runs of the current check printed (stdout and stderr), shown if the check fails. */
+let cliOutput = "";
+
 /** Runs the frida-test CLI against the target and collects its stdout and stderr. */
 function startCli(args) {
   const child = spawn(process.execPath, [cliPath, ...targetArgs, "-t", "60", ...args], {
@@ -56,7 +59,7 @@ function startCli(args) {
   const notify = () => listeners.forEach((listener) => listener());
   const onData = (chunk) => {
     output += chunk;
-    process.stdout.write(chunk.toString().replace(/^(?=.)/gm, "    | "));
+    cliOutput += chunk;
     notify();
   };
   child.stdout.on("data", onData);
@@ -193,13 +196,15 @@ if (targetArgs.length === 0) {
 
 let failed = 0;
 for (const [name, run] of cases) {
-  console.log(`\n● ${name}`);
+  cliOutput = "";
   try {
     await run();
     console.log(`✓ ${name}`);
   } catch (error) {
     failed++;
     console.log(`✗ ${name}\n  ${error instanceof Error ? error.message : String(error)}`);
+    // The output of the frida-test runs of this check, which is only shown when it fails.
+    console.log(cliOutput.replace(/\n$/, "").replace(/^/gm, "    | "));
   }
 }
 
