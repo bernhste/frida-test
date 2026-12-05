@@ -120,12 +120,12 @@ describe("parseCliOptions", () => {
   });
 
   describe("test options", () => {
-    it("takes -t in seconds or inf, as frida does", () => {
+    it("takes -t in seconds", () => {
       expect(parse("-t 1.5 -f x ./t").timeout).toBe(1.5);
-      expect(parse("-t inf -f x ./t").timeout).toBe(Infinity);
       expect(parse("-t 0 -f x ./t").timeout).toBe(0);
       expect(() => parse("--timeout=-1 -f x ./t")).toThrow(/timeout must be/);
       expect(() => parse("-t soon -f x ./t")).toThrow(/timeout must be/);
+      expect(() => parse("-t inf -f x ./t")).toThrow(/timeout must be/);
     });
 
     it("keeps the checks of --isolate", () => {

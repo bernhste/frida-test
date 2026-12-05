@@ -266,7 +266,7 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `--disable-thread-suspend-monitor` | Disable the thread suspend monitor |
 | `--linker-notifier-offset <offset>` | Add a linker notifier OFFSET (may be specified multiple times) |
 | `-o, --out <path>` | Path of the output file for JSON reporter (default: disabled) |
-| `-t, --timeout <s>` | Abort the run after this many seconds, or `inf` to run forever (default: `600`, `0` disables too) |
+| `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables) |
 | `-d, --delay <s>` | Start running the test suites after this many seconds (default: `0`) |
 | `--runtime <qjs\|v8>` | Script runtime to run the tests in (default: Frida's default, QuickJS) |
 | `--isolate` | Run each test file in a freshly spawned target, killed afterwards (requires `-f`; see [Isolating Test Files](#isolating-test-files)) |

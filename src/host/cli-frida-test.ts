@@ -56,7 +56,7 @@ const usage = `
 
   Test options:
     -o, --out <path>                Path of the output file for JSON reporter (default: disabled)
-    -t, --timeout <s>               Abort the run after this many seconds, or 'inf' to run forever (default: 600)
+    -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables)
     -d, --delay <s>                 Start running the test suites after this many seconds (default: 0)
     --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
     -k, --keep                      Keep the generated agent bundle in .frida-test-cache/
@@ -77,7 +77,7 @@ let mustExitExplicitly = false;
 async function runOnceAndReport(run: () => Promise<RunSummary>, timeout: number, outPath: string | undefined): Promise<void> {
   let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
-    if (timeout > 0 && Number.isFinite(timeout)) {
+    if (timeout > 0) {
       timerId = globalThis.setTimeout(() => {
         reject(new Error(`Test execution timed out after ${timeout} second(s)`));
       }, timeout * 1000);

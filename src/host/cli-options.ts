@@ -23,7 +23,7 @@ export interface CliOptions {
   killOnExit: boolean;
   out?: string;
   delay: number;
-  /** Seconds; `Infinity` or 0 for no timeout. */
+  /** Seconds; 0 for no timeout. */
   timeout: number;
   watch: boolean;
   isolate: boolean;
@@ -95,11 +95,10 @@ export function shellSplit(text: string): string[] {
   return words;
 }
 
-/** Seconds, or `inf` (as in frida) for no timeout. */
+/** Seconds; 0 for no timeout. */
 function parseTimeout(value: string): number {
-  if (value === "inf") return Infinity;
   const n = Number(value);
-  if (value.trim() === "" || !Number.isFinite(n) || n < 0) fail("timeout must be a non-negative number of seconds, or inf");
+  if (value.trim() === "" || !Number.isFinite(n) || n < 0) fail("timeout must be a non-negative number of seconds");
   return n;
 }
 
