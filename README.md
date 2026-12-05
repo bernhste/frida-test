@@ -59,6 +59,15 @@ describe('ClassLoader', () => {
 > [!WARNING]
 > `frida-test` bundles every `*.test.ts` file under the given directories into a single agent with a single test registry. `.only` is evaluated across that whole registry, not just the current file — marking one test `.only` skips every other test in every other file in the run. Treat it as a local, temporary debugging aid and don't commit it.
 
+### Filtering Tests by Name
+
+To run some tests without editing the source, pass `-g`/`--test-name-pattern <regex>`. Only the tests whose full name matches run; the full name is the names of the enclosing `describe()` blocks and the test's own name, joined by spaces, and it is matched case-insensitively, as in Jest's `--testNamePattern`. The other tests are reported as `skipped`, and the hooks of a `describe()` without a matching test don't run. The filter combines with `.only` and `.skip`.
+
+```sh
+# runs "ClassLoader should load a known class", skips "ClassLoader should throw ..."
+frida-test -U -f org.owasp.mastestapp -g "load a known" ./tests
+```
+
 ### Timeouts
 
 Every test and hook (`beforeEach`/`afterEach`/`beforeAll`/`afterAll`) fails if it doesn't settle within 5 seconds, so a single hang can't block the rest of the run until the global `-t`/`--timeout` is hit. Override it per test with a third argument to `it()`/`test()`:
@@ -98,6 +107,7 @@ To keep one crashing or blocking file from taking the others with it, run with [
 | `.toBeCloseTo(value, numDigits?)` | Numeric value is within `10^-numDigits / 2` of `value` (`numDigits` defaults to `2`) |
 | `.toBeInstanceOf(Class)` | Value is an `instanceof Class` |
 | `.toHaveLength(value)` | Value has a numeric `.length` equal to `value` |
+| `.toMatch(expected)` | String contains the substring `expected`, or matches the `RegExp` `expected` |
 | `.toHaveProperty(keyPath, value?)` | Value has a property at `keyPath` (a dot path like `"a.b.0"` or an array like `["a", "b", 0]`); checked with deep equality against `value` when given |
 | `.toMatchObject(value)` | Value recursively contains at least the properties in `value` (deep subset match); arrays must match length-for-length |
 | `.toContain(value)` | Array, `Set`, or string contains `value` (array/`Set` items compared with `===`) |
@@ -111,6 +121,8 @@ To keep one crashing or blocking file from taking the others with it, run with [
 
 > [!NOTE]
 > `frida-test` tests itself. So for examples of all matchers and more, have a look at the `*.test.ts` files located in the [test folder](./tests/).
+
+When a matcher that compares two values fails (`toBe`, `toEqual`, `toMatch`, `toMatchObject`, `toHaveProperty` with a value, and the `toHaveBeenCalledWith` family), `frida-test` prints a line diff of the expected and received values under the error, as Jest does. The values are printed one property per line with sorted keys, and keep what `JSON.stringify` loses: `undefined`, `NaN`, `-0`, `Map`, `Set`, `ArrayBuffer` (as hex bytes), circular references, and Frida's `NativePointer`, `Int64` and `UInt64` (as `ptr("0x…")`, `int64("…")`, `uint64("…")`). A negated assertion (`.not`) has no diff. Assertion failures are thrown as `AssertionError`, a subclass of `Error`.
 
 ### Modifiers
 
@@ -266,6 +278,8 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `--disable-thread-suspend-monitor` | Disable the thread suspend monitor |
 | `--linker-notifier-offset <offset>` | Add a linker notifier OFFSET (may be specified multiple times) |
 | `-o, --out <path>` | Path of the output file for JSON reporter (default: disabled) |
+| `-g, --test-name-pattern <regex>` | Run only the tests whose full name matches REGEX, case-insensitively; the others are reported as skipped (see [Filtering Tests by Name](#filtering-tests-by-name)) |
+| `--reporter <pretty\|ndjson>` | `ndjson` streams one JSON record per line to stdout, and prints for people to stderr (default: `pretty`; see [Streaming Results](#streaming-results)) |
 | `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables) |
 | `-d, --delay <s>` | Start running the test suites after this many seconds (default: `0`) |
 | `--runtime <qjs\|v8>` | Script runtime to run the tests in (default: Frida's default, QuickJS) |
@@ -294,6 +308,37 @@ By default every test file runs in one agent inside one target process, so state
 ### JSON Report
 
 `-o <path>` writes the run's summary as JSON: counts (`total`, `passed`, `failed`, `skipped`), `durationMs`, and a result tree per suite in `testSuitesResults` (each node with `name`, `status` of `passed`, `failed` or `skipped`, `durationMs`, and `error` and `children` where they apply). A failed node may also carry `failureReason`: `timeout`, `crashed`, or `incomplete` for a test that never ran because the run was aborted. A run that was cut short by a crash or a blocked agent also has `aborted` (`{ reason, message }`) and `incomplete` (the number of tests that never ran, already included in `failed`).
+
+Each node may also carry:
+
+- `location`: where the test or `describe()` was declared, as `{ file, line, column }`, with `file` relative to the current directory. It points at the call in the `*.test.ts` file, also when a test is declared through a helper in another file.
+- `output`: on a test, what it logged with `console.*`, including from its `beforeEach`/`afterEach` hooks, as `{ level, text }` entries (`level` is `info` for `console.log`, `warning` for `console.warn` and `error` for `console.error`). At most 1000 lines per test are kept. Output is assigned to the test that was running when it arrived, so a line logged later by a callback (an `Interceptor` hook, a timer) belongs to whichever test is running then, or to none.
+- `error.matcher`, `error.expected`, `error.actual`: for a failed comparison, the matcher and the two values, formatted as in the printed diff.
+
+### Streaming Results
+
+With `--reporter ndjson`, `frida-test` writes one JSON object per line to stdout while the run happens, for tools that follow a run live, such as an editor integration or a CI job that annotates failures. Everything it prints for people (results, summary, logs) goes to stderr instead. On the local device, where a spawned program would otherwise write into stdout, `--stdio` defaults to `pipe` with this reporter, and the program's output becomes `target-output` records.
+
+Every record has a `type`:
+
+| `type` | When | Fields |
+| --- | --- | --- |
+| `run-start` | A run begins; again for every re-run in watch mode | |
+| `plan` | The agent starts its tests (with `--isolate`, once per file) | `suites`: `{ name, tests }` for each suite |
+| `suite-start` | A suite begins | `name` |
+| `test-start` | A test begins | `suite`, `path`, `location` |
+| `output` | The agent logged a line | `level`, `text`; and, if something was running, `suite`, `path`, `step` (`test`, `beforeEach`, `afterEach`, `beforeAll`, `afterAll`) and `location` |
+| `target-output` | A spawned program wrote to stdout or stderr | `pid`, `fd` (1 or 2), `text` |
+| `test` | A test's result | `suite`, `path`, and the test's result fields (`name`, `status`, `durationMs`, and `failureReason`, `error`, `location`, `output` where they apply) |
+| `suite` | A suite finished | `name`, `status`, and its result tree in `result` |
+| `run-end` | The run is over | `total`, `passed`, `failed`, `skipped`, `durationMs`, and `incomplete` and `aborted` for an aborted run |
+| `error` | The run failed as a whole (the agent did not load, the target could not be attached, `-t` was hit) | `message` |
+
+`path` holds the names from the suite's top-level `describe()` down to the test. Every test gets exactly one `test` record: those that ran when they finish, and the others (skipped, filtered out, or not run because their `describe()` failed or the run was aborted) when their suite finishes.
+
+```sh
+frida-test -U -f org.owasp.mastestapp --reporter ndjson ./tests 2>/dev/null | jq -c 'select(.type == "test" and .status == "failed")'
+```
 
 ### Agent Bundle Caching
 

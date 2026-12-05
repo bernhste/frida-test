@@ -9,7 +9,7 @@ The codebase is split into two distinct runtimes with strict boundaries:
 1. **Host CLI & Runner (`src/host/`, `bin/`)**
    - Runs on **Node.js (`>=24`, ESM)**.
    - Compiled by `tsc -b` (`npm run build`) into `dist/host/`.
-   - Responsibilities: CLI argument parsing (`cli-frida-test.ts`, `cli-frida-test-compiler.ts`), recursive `*.test.ts` discovery (`collector.ts`), temporary `frida-compile` bundling under `.frida-test-cache/` (`bundler.ts`), Frida device/target resolution (`device.ts`, `target.ts`), script lifecycle & RPC execution (`runner.ts`), and console/summary/JSON reporting (`reporter/`).
+   - Responsibilities: CLI argument parsing (`cli-frida-test.ts`, `cli-frida-test-compiler.ts`), recursive `*.test.ts` discovery (`collector.ts`), temporary `frida-compile` bundling under `.frida-test-cache/` (`bundler.ts`), Frida device/target resolution (`device.ts`, `target.ts`), script lifecycle & RPC execution (`runner.ts`), and console/summary/JSON/NDJSON reporting (`reporter/`).
 
 2. **In-Process Agent Runtime (`src/agent-runtime/`)**
    - Runs **inside the instrumented target process** on Frida's GumJS runtime (not Node.js).
@@ -30,7 +30,7 @@ The split is by what a test needs, not by how much of the tool it covers: **unit
 | --- | --- | --- | --- |
 | **Unit tests** | `tests/unit/*.test.ts` | Jest on Node.js (`npm run test:unit`) | Explicitly `import { describe, it, expect, jest, ... } from "@jest/globals";` |
 | **Integration: agent suites** | `tests/integration/suites/*.test.ts` | `frida-test` inside a target process (`npm run test:integration:suites:android`) | Start with `/// <reference types="../../../src/agent-runtime/globals.d.ts" />`, end with `export {};`, and use `frida-test` globals (`describe`, `it`/`test`, `expect`, `before*`/`after*`, `fn`, `spyOn`, `fridaTest`). **Never** import `@jest/globals`. |
-| **Integration: CLI checks** | `tests/integration/cli/*.mjs` (+ `tests/integration/cli/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target and assert on its exit code, output and JSON report (`npm run test:integration:cli:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle or a run (e.g. throw at load time, block the agent thread, kill the target), so keep them out of `tests/integration/suites/`: frida-test collects `*.test.ts` recursively. |
+| **Integration: CLI checks** | `tests/integration/cli/*.mjs` (+ `tests/integration/cli/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target and assert on its exit code, output and JSON report (`npm run test:integration:cli:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle or a run (e.g. throw at load time, block the agent thread, kill the target) or to fail on purpose, so keep them out of `tests/integration/suites/`: frida-test collects `*.test.ts` recursively. |
 
 ## Key Commands
 

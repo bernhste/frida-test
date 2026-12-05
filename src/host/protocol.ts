@@ -12,6 +12,30 @@ export type FailureReason = "timeout" | "crashed" | "incomplete";
 export interface TestError {
   message: string;
   stack?: string;
+  /** The matcher that failed, when it compared two values (`toBe`, `toEqual`, `toMatch`, ...). */
+  matcher?: string;
+  /** The expected value, formatted one property per line for a line diff. Set together with `actual`. */
+  expected?: string;
+  /** The received value, formatted like `expected`. */
+  actual?: string;
+}
+
+/** Where a `describe` or `it`/`test` was declared. */
+export interface SourceLocation {
+  /**
+   * The test file. The agent sends it as the bundle's source map names it (relative, with leading `../`); the host
+   * reports it relative to the current directory.
+   */
+  file: string;
+  line: number;
+  column: number;
+}
+
+/** A line the agent logged with `console.*`. */
+export interface OutputEntry {
+  /** As Frida reports it: `info` (console.log), `warning` (console.warn) or `error` (console.error). */
+  level: string;
+  text: string;
 }
 
 export interface TestResult {
@@ -20,6 +44,13 @@ export interface TestResult {
   durationMs: number;
   error?: TestError;
   failureReason?: FailureReason;
+  /** Where the test or describe was declared; absent when it can't be told (e.g. declared outside a `*.test.*` file). */
+  location?: SourceLocation;
+  /**
+   * What the test logged with `console.*`, its beforeEach/afterEach hooks included. Added by the host, to tests only,
+   * and only when they logged something.
+   */
+  output?: OutputEntry[];
   children?: TestResult[];
 }
 
@@ -47,7 +78,7 @@ export type AgentMessage =
    * blocked (and can no longer enforce its own timeout) from a slow one. `suite` is absent for root-level hooks. `path`
    * holds the names from the suite's top-level node down to the test (or, for `beforeAll`/`afterAll`, the describe).
    */
-  | { type: "step-started"; suite?: string; path: string[]; step: StepKind; timeoutMs: number }
+  | { type: "step-started"; suite?: string; path: string[]; step: StepKind; timeoutMs: number; location?: SourceLocation }
   | { type: "test-finished"; suite: string; path: string[]; result: TestResult }
   | { type: "test-suite-finished"; name: string; result: TestSuiteResult }
   /** Sent by `fridaTest.resume()`; the host resumes a target spawned with `--pause` and answers with `resume-ack`. */
@@ -81,6 +112,11 @@ export interface RunOptions {
    * target when it dies are lost, so without this the host may blame a crash on an earlier step than the one running.
    */
   acknowledgeSteps?: boolean;
+  /**
+   * Run only the tests whose full name (the names from the suite's top-level node down to the test, joined by spaces)
+   * matches this regular expression, case-insensitively; the others are reported as skipped.
+   */
+  testNamePattern?: string;
 }
 
 export interface RunAbort {

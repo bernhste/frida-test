@@ -1,13 +1,40 @@
 // runner.ts
-import type { Crash, Device, Message, Script, ScriptRuntime, Session, SessionDetachReason, SessionOptions } from "frida";
+import type { Crash, Device, LogLevel, Message, Script, ScriptRuntime, Session, SessionDetachReason, SessionOptions } from "frida";
+import { getProjectRoot } from "./bundler.js";
 import { logger } from "./logger.js";
-import type { HostMessage, RunAbort, RunOptions, RunSummary, TestSuiteResult } from "./protocol.js";
+import type {
+  AgentMessage,
+  HostMessage,
+  PlannedSuite,
+  RunAbort,
+  RunOptions,
+  RunSummary,
+  SourceLocation,
+  StepKind,
+  TestResult,
+  TestSuiteResult,
+} from "./protocol.js";
 import { isAgentMessage } from "./protocol.js";
 import { printTestSuiteResult } from "./reporter/console.js";
 import { RunTracker } from "./run-tracker.js";
 import type { Target } from "./target.js";
+import { resolveLocation, resolveLocations, TestOutputCollector, type OutputCursor } from "./test-output.js";
 
 export type AgentRuntime = "qjs" | "v8";
+
+/**
+ * What happens during a run, as it happens, for reporters that stream it (`--reporter ndjson`). Paths hold the names
+ * from the suite's top-level node down to the test; locations and output are as in the run's results.
+ */
+export type RunEvent =
+  | { type: "plan"; suites: PlannedSuite[] }
+  | { type: "suite-start"; name: string }
+  | { type: "test-start"; suite: string; path: string[]; location?: SourceLocation }
+  /** A line the agent logged. `step` and `path` tell what was running, when anything was. */
+  | { type: "output"; level: string; text: string; suite?: string; path?: string[]; step?: StepKind; location?: SourceLocation }
+  /** A test finished: one per test that ran, and, when its suite finishes, one per test of it that did not run. */
+  | { type: "test"; suite: string; path: string[]; result: TestResult }
+  | { type: "suite"; result: TestSuiteResult };
 
 export interface TestRunnerOptions {
   /** GumJS runtime to load the agent into; Frida's default (QuickJS) when unset. */
@@ -21,6 +48,12 @@ export interface TestRunnerOptions {
   session?: SessionOptions;
   /** How long past a step's own timeout the host waits for the agent before declaring its thread blocked. */
   watchdogGraceMs?: number;
+  /** Run only the tests whose full name matches this regular expression (see `RunOptions.testNamePattern`). */
+  testNamePattern?: string;
+  /** Called with each event of a run, as it happens. */
+  onEvent?: (event: RunEvent) => void;
+  /** Directory the agent's test file paths are relative to (see `resolveSourceFile`); the project root by default. */
+  projectRoot?: string;
 }
 
 export const DEFAULT_WATCHDOG_GRACE_MS = 5000;
@@ -55,11 +88,18 @@ export class TestRunner {
   private fatalError?: Error;
   private resumed = false;
   /** Set while `runTests()` is waiting on the agent. */
-  private activeRun?: { tracker: RunTracker; abort: (abort: RunAbort) => void };
+  private activeRun?: {
+    tracker: RunTracker;
+    abort: (abort: RunAbort) => void;
+    output: TestOutputCollector;
+    printed: OutputCursor;
+    reported: ReportedTests;
+  };
   private watchdog?: ReturnType<typeof setTimeout>;
   private crashReportTimer?: ReturnType<typeof setTimeout>;
   private lost = false;
   private abandoned = false;
+  private projectRootDir?: string;
 
   constructor(
     private readonly device: Device,
@@ -101,6 +141,11 @@ export class TestRunner {
     const script =
       runtime === undefined ? await session.createScript(bundle) : await session.createScript(bundle, { runtime: runtime as ScriptRuntime });
     script.message.connect((message, data) => this.onMessage(script, message, data));
+    const printLog = script.logHandler;
+    script.logHandler = (level: LogLevel, text: string): void => {
+      this.onLog(level, text);
+      printLog(level, text);
+    };
     script.destroyed.connect(() => {
       this.fatalError ??= new Error("Script was destroyed unexpectedly");
       // The RPC call fails as soon as the script is gone; give the session's `detached` signal a moment to say why.
@@ -192,13 +237,16 @@ export class TestRunner {
     }
 
     const tracker = new RunTracker();
+    const output = new TestOutputCollector();
     const aborted = new Promise<RunAbort>((resolve) => {
-      this.activeRun = { tracker, abort: resolve };
+      this.activeRun = { tracker, abort: resolve, output, printed: output.cursor(), reported: new ReportedTests() };
     });
     const runOptions: RunOptions = { acknowledgeSteps: true };
+    if (this.options.testNamePattern !== undefined) runOptions.testNamePattern = this.options.testNamePattern;
     const rpc = Promise.resolve(this.script.exports.runTests(this.verbose, runOptions) as Promise<RunSummary>);
     rpc.catch(() => {}); // still pending if the run is aborted
 
+    const run = this.activeRun!;
     let outcome: { summary: RunSummary } | { abort: RunAbort };
     try {
       outcome = await Promise.race([rpc.then((summary) => ({ summary })), aborted.then((abort) => ({ abort }))]);
@@ -217,10 +265,16 @@ export class TestRunner {
     this.endRun();
 
     if ("abort" in outcome) {
-      return await this.finishAbortedRun(tracker, outcome.abort);
+      return await this.finishAbortedRun(tracker, outcome.abort, run);
     }
     if (this.fatalError !== undefined) {
       throw this.fatalError;
+    }
+    // The summary repeats the results the agent already reported suite by suite, as separate objects.
+    const summaryOutput = output.cursor();
+    for (const suite of outcome.summary.testSuitesResults) {
+      if (suite.testResult !== undefined) resolveLocations(suite.testResult, this.projectRoot());
+      summaryOutput.attachSuite(suite);
     }
     if (!this.resumed) {
       // --pause and no test resumed the target: let it run now, as it would have without the flag.
@@ -242,11 +296,16 @@ export class TestRunner {
     this.activeRun?.abort(abort);
   }
 
-  private async finishAbortedRun(tracker: RunTracker, abort: RunAbort): Promise<RunSummary> {
+  private async finishAbortedRun(
+    tracker: RunTracker,
+    abort: RunAbort,
+    run: { output: TestOutputCollector; printed: OutputCursor; reported: ReportedTests },
+  ): Promise<RunSummary> {
     const { summary, synthesizedSuites } = tracker.abort(abort);
+    run.output.finishAll();
     for (const suite of synthesizedSuites) {
-      printTestSuiteResult(suite);
-      this.results.push(suite);
+      run.printed.attachSuite(suite);
+      this.reportSuite(suite, run.reported);
     }
     logger.error(`Run aborted: ${abort.message}`);
 
@@ -348,7 +407,13 @@ export class TestRunner {
       return;
     }
 
+    this.resolvePayloadLocations(payload);
+
     if (this.activeRun) {
+      if (payload.type === "test-finished") {
+        const output = this.activeRun.output.finish(payload.path);
+        if (output !== undefined) payload.result.output = output;
+      }
       this.activeRun.tracker.onMessage(payload);
       if (payload.type === "step-started") {
         this.armWatchdog(payload.timeoutMs);
@@ -360,25 +425,114 @@ export class TestRunner {
       }
     }
 
+    const run = this.activeRun;
     switch (payload.type) {
       case "resume-request":
         void this.onResumeRequest(script);
         break;
-      case "agent-ready":
       case "run-started":
+        this.emit({ type: "plan", suites: payload.suites });
+        break;
       case "step-started":
+        if (payload.step === "test" && payload.suite !== undefined) {
+          this.emit({ type: "test-start", suite: payload.suite, path: payload.path, ...(payload.location && { location: payload.location }) });
+        }
+        break;
       case "test-finished":
+        run?.reported.add(payload.path);
+        this.emit({ type: "test", suite: payload.suite, path: payload.path, result: payload.result });
+        break;
+      case "agent-ready":
+      case "run-finished":
         break;
       case "test-suite-started":
         logger.info(`Test suite "${payload.name}" started...`);
+        this.emit({ type: "suite-start", name: payload.name });
         break;
       case "test-suite-finished":
         logger.info(`Test suite "${payload.name}" finished.`);
-        printTestSuiteResult(payload.result);
-        this.results.push(payload.result);
-        break;
-      case "run-finished":
+        run?.printed.attachSuite(payload.result);
+        this.reportSuite(payload.result, run?.reported);
         break;
     }
   }
+
+  /** Prints a finished suite and passes it on, after a `test` event for each of its tests that had none yet. */
+  private reportSuite(suite: TestSuiteResult, reported: ReportedTests | undefined): void {
+    if (this.options.onEvent !== undefined && suite.testResult !== undefined) {
+      for (const { path, result } of leavesOf(suite.testResult)) {
+        if (reported?.take(path)) continue;
+        this.emit({ type: "test", suite: suite.name, path, result });
+      }
+    }
+    printTestSuiteResult(suite);
+    this.results.push(suite);
+    this.emit({ type: "suite", result: suite });
+  }
+
+  private onLog(level: LogLevel, text: string): void {
+    const step = this.activeRun?.tracker.currentStep;
+    if (step !== undefined) this.activeRun!.output.record(step.step, step.path, { level, text });
+    if (this.options.onEvent === undefined) return;
+    this.emit({
+      type: "output",
+      level,
+      text,
+      ...(step !== undefined && {
+        ...(step.suite !== undefined && { suite: step.suite }),
+        path: step.path,
+        step: step.step,
+        ...(step.location !== undefined && { location: step.location }),
+      }),
+    });
+  }
+
+  private emit(event: RunEvent): void {
+    this.options.onEvent?.(event);
+  }
+
+  private projectRoot(): string {
+    return (this.projectRootDir ??= this.options.projectRoot ?? getProjectRoot());
+  }
+
+  /** Makes the test file paths in an agent message relative to the current directory. */
+  private resolvePayloadLocations(payload: AgentMessage): void {
+    switch (payload.type) {
+      case "step-started":
+        if (payload.location !== undefined) payload.location = resolveLocation(payload.location, this.projectRoot());
+        break;
+      case "test-finished":
+        resolveLocations(payload.result, this.projectRoot());
+        break;
+      case "test-suite-finished":
+        if (payload.result.testResult !== undefined) resolveLocations(payload.result.testResult, this.projectRoot());
+        break;
+    }
+  }
+}
+
+/** The tests a run has reported a `test` event for, by path; tests with the same path are counted. */
+class ReportedTests {
+  private readonly counts = new Map<string, number>();
+
+  add(path: readonly string[]): void {
+    const key = JSON.stringify(path);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+
+  /** Whether a test at `path` was reported and not yet taken. */
+  take(path: readonly string[]): boolean {
+    const key = JSON.stringify(path);
+    const count = this.counts.get(key) ?? 0;
+    if (count === 0) return false;
+    this.counts.set(key, count - 1);
+    return true;
+  }
+}
+
+/** The tests (leaves) of a result tree, with their paths, in run order. */
+function leavesOf(result: TestResult, parentPath: readonly string[] = []): { path: string[]; result: TestResult }[] {
+  const path = [...parentPath, result.name];
+  if (result.children === undefined) return [{ path, result }];
+  return result.children.flatMap((child) => leavesOf(child, path));
 }

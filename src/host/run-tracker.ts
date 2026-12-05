@@ -90,6 +90,7 @@ export class RunTracker {
       durationMs: 0,
       failureReason: abort.reason,
       error: { message: step ? `${abort.message} (while running ${STEP_LABEL[step.step]})` : abort.message },
+      ...(step?.location !== undefined && { location: step.location }),
     });
 
     // A root-level hook was running: report it as a suite of its own, the way the agent reports a failing root afterAll.

@@ -48,7 +48,7 @@ function createAsyncMatcher<T>(awaited: unknown, mode: "resolves" | "rejects", n
 
     // mode === "rejects"
     if (result.ok) {
-      throw new Error(`Expected promise to reject but it resolved with ${JSON.stringify(result.value)}`);
+      throw new Error(`Expected promise to reject but it resolved with ${describeCaught(result.value)}`);
     }
 
     if (method === "toThrow") {

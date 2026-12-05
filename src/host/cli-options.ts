@@ -7,6 +7,8 @@ import type { SpawnSettings, TargetDef } from "./target.js";
 
 export class CliError extends Error {}
 
+export type Reporter = "pretty" | "ndjson";
+
 function fail(message: string): never {
   throw new CliError(message);
 }
@@ -27,6 +29,8 @@ export interface CliOptions {
   timeout: number;
   watch: boolean;
   isolate: boolean;
+  /** --reporter: `pretty` prints for people; `ndjson` streams JSON records to stdout and prints for people to stderr. */
+  reporter: Reporter;
   bundle: BundleAgentOptions;
   runner: TestRunnerOptions;
 }
@@ -169,6 +173,8 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       timeout: { type: "string", short: "t", default: "600" },
       keep: { type: "boolean", short: "k", default: false },
       isolate: { type: "boolean", default: false },
+      "test-name-pattern": { type: "string", short: "g" },
+      reporter: { type: "string" },
       watch: { type: "boolean", short: "w", default: false },
       verbose: { type: "boolean", short: "v", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -189,6 +195,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       timeout: 0,
       watch: false,
       isolate: false,
+      reporter: "pretty",
       bundle: {},
       runner: {},
     };
@@ -289,6 +296,16 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     });
   }
 
+  const testNamePattern = values["test-name-pattern"];
+  if (testNamePattern !== undefined) {
+    try {
+      new RegExp(testNamePattern, "i");
+    } catch (error) {
+      fail(`Invalid --test-name-pattern "${testNamePattern}": ${(error as Error).message}`);
+    }
+  }
+  const reporter = oneOf(values.reporter, "--reporter", ["pretty", "ndjson"] as const) ?? "pretty";
+
   const runtime = oneOf(values.runtime, "--runtime", ["qjs", "v8"] as const) as AgentRuntime | undefined;
 
   const delay = parseNonNegativeInt(values.delay, "delay");
@@ -313,7 +330,8 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     timeout,
     watch: values.watch,
     isolate: values.isolate,
+    reporter,
     bundle: { keep: values.keep },
-    runner: { runtime, pause: values.pause, session },
+    runner: { runtime, pause: values.pause, session, ...(testNamePattern !== undefined && { testNamePattern }) },
   };
 }

@@ -27,7 +27,7 @@ function findPackageRoot(startDir: string): string | undefined {
   }
 }
 
-function getProjectRoot(): string {
+export function getProjectRoot(): string {
   const startDir = process.cwd();
   return findPackageRoot(startDir) ?? startDir;
 }

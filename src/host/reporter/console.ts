@@ -1,5 +1,6 @@
 import { logger } from "../logger.js";
 import { type TestResult, type TestStatus, type TestSuiteResult } from "../protocol.js";
+import { formatErrorDiff } from "./diff.js";
 
 export const STATUS_SYMBOLS: Record<TestStatus, string> = {
   passed: "✅",
@@ -16,6 +17,10 @@ function printTestResult(node: TestResult, depth: number = 0): void {
   if (node.error) {
     const errorIndent = "  ".repeat(depth + 1);
     console.error(`${errorIndent}Error: ${node.error.message}`);
+    const diff = formatErrorDiff(node.error);
+    if (diff.length > 0) {
+      console.error(diff.map((line) => (line === "" ? "" : `${errorIndent}${line}`)).join("\n"));
+    }
     if (node.error.stack) {
       console.error(`${errorIndent}${node.error.stack.replace(/\n/g, `\n${errorIndent}`)}`);
     }

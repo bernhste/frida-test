@@ -1,3 +1,4 @@
+import { formatValue } from "./format.js";
 import { isMock, type Mock } from "./mock.js";
 
 export type Containable<T> = T extends readonly (infer U)[] ? U : T extends ReadonlySet<infer U> ? U : T extends string ? string : never;
@@ -24,6 +25,7 @@ export interface Assertions<T> {
   toBeCloseTo(expected: Numeric<T>, numDigits?: number): void;
   toBeInstanceOf(expected: Constructable): void;
   toHaveLength(expected: number): void;
+  toMatch(expected: string | RegExp): void;
   toHaveProperty(keyPath: KeyPath, ...valueArgs: [] | [unknown]): void;
   toMatchObject(expected: T extends readonly unknown[] ? T : Partial<T> | Record<string, unknown>): void;
   toContain(expected: Containable<T>): void;
@@ -36,8 +38,44 @@ export interface Assertions<T> {
   toHaveBeenNthCalledWith(n: number, ...expected: unknown[]): void;
 }
 
+/**
+ * A failed assertion. For matchers that compare two values it also carries both, formatted one property per line,
+ * so the host can show a diff; they are left out when the assertion was negated (`.not`), where they are the same.
+ */
+export class AssertionError extends Error {
+  matcher?: string;
+  expected?: string;
+  actual?: string;
+
+  constructor(message: string, comparison?: Comparison) {
+    super(message);
+    this.name = "AssertionError";
+    if (comparison !== undefined) {
+      this.matcher = comparison.matcher;
+      this.expected = formatValue(comparison.expected);
+      this.actual = formatValue(comparison.actual);
+    }
+  }
+}
+
+interface Comparison {
+  matcher: string;
+  expected: unknown;
+  actual: unknown;
+}
+
+/** JSON.stringify for messages, which can't fail: values it rejects (circular, BigInt) are formatted instead. */
+function stringify(value: unknown, _replacer?: null, space?: number): string {
+  try {
+    // String(): JSON.stringify returns undefined for undefined and functions, which messages always printed as such.
+    return String(JSON.stringify(value, null, space));
+  } catch {
+    return formatValue(value);
+  }
+}
+
 const assert = (condition: boolean, message: string): void => {
-  if (!condition) throw new Error(message);
+  if (!condition) throw new AssertionError(message);
 };
 
 const deepEqual = (a: unknown, b: unknown, seen: Array<[unknown, unknown]> = []): boolean => {
@@ -146,7 +184,7 @@ export function matchesThrown(caught: unknown, errorMatch: ErrorMatch): boolean 
 }
 
 export function describeCaught(caught: unknown): string {
-  return caught instanceof Error ? `${caught.constructor.name}: "${caught.message}"` : JSON.stringify(caught);
+  return caught instanceof Error ? `${caught.constructor.name}: "${caught.message}"` : stringify(caught);
 }
 
 function describeErrorMatch(errorMatch: ErrorMatch): string {
@@ -158,13 +196,22 @@ function describeErrorMatch(errorMatch: ErrorMatch): string {
 
 export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
   const check = (condition: boolean, message: string): void => assert(negated ? !condition : condition, message);
+  // Like check(), but a failure also carries the two values compared, for a diff.
+  const compare = (condition: boolean, message: string, comparison: Comparison | undefined): void => {
+    if (negated ? condition : !condition) throw new AssertionError(message, negated ? undefined : comparison);
+  };
   const phrase = negated ? "not to" : "to";
 
   return {
-    toBe: (expected) => check(Object.is(actual, expected), `Expected ${String(actual)} ${phrase} be ${String(expected)}`),
+    toBe: (expected) =>
+      compare(Object.is(actual, expected), `Expected ${String(actual)} ${phrase} be ${String(expected)}`, { matcher: "toBe", expected, actual }),
 
     toEqual: (expected) =>
-      check(deepEqual(actual, expected), `Expected ${JSON.stringify(actual, null, 2)} ${phrase} equal ${JSON.stringify(expected, null, 2)}`),
+      compare(deepEqual(actual, expected), `Expected ${stringify(actual, null, 2)} ${phrase} equal ${stringify(expected, null, 2)}`, {
+        matcher: "toEqual",
+        expected,
+        actual,
+      }),
 
     toBeTruthy: () => check(Boolean(actual), `Expected ${String(actual)} ${phrase} be truthy`),
     toBeFalsy: () => check(!actual, `Expected ${String(actual)} ${phrase} be falsy`),
@@ -215,26 +262,41 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       check(length === expected, `Expected ${describeCaught(actual)} ${phrase} have length ${expected} but got ${length}`);
     },
 
+    toMatch: (expected) => {
+      assert(typeof expected === "string" || expected instanceof RegExp, "Expected a string or RegExp to match against");
+      assert(typeof actual === "string", `toMatch() expects a string but received ${describeCaught(actual)}`);
+      const text = actual as string;
+      // A fresh RegExp, so a /g or /y pattern's lastIndex can't make repeated checks disagree.
+      const matches = typeof expected === "string" ? text.includes(expected) : new RegExp(expected.source, expected.flags).test(text);
+      compare(matches, `Expected ${stringify(text)} ${phrase} match ${typeof expected === "string" ? stringify(expected) : String(expected)}`, {
+        matcher: "toMatch",
+        expected,
+        actual,
+      });
+    },
+
     toHaveProperty: (keyPath, ...valueArgs) => {
       const path = parseKeyPath(keyPath);
       assert(path.length > 0, "Expected a non-empty key path");
       const { found, value } = resolvePath(actual, path);
       const hasValueArg = valueArgs.length > 0;
       const pass = hasValueArg ? found && deepEqual(value, valueArgs[0]) : found;
-      check(
+      compare(
         pass,
         hasValueArg
-          ? `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}" with value ${JSON.stringify(valueArgs[0])} but got ${found ? JSON.stringify(value) : "no such property"}`
+          ? `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}" with value ${stringify(valueArgs[0])} but got ${found ? stringify(value) : "no such property"}`
           : `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}"`,
+        hasValueArg && found ? { matcher: "toHaveProperty", expected: valueArgs[0], actual: value } : undefined,
       );
     },
 
     toMatchObject: (expected) => {
       assert(typeof actual === "object" && actual !== null, "Expected an object or array");
-      check(
-        partialMatch(actual, expected),
-        `Expected ${JSON.stringify(actual, null, 2)} ${phrase} match object ${JSON.stringify(expected, null, 2)}`,
-      );
+      compare(partialMatch(actual, expected), `Expected ${stringify(actual, null, 2)} ${phrase} match object ${stringify(expected, null, 2)}`, {
+        matcher: "toMatchObject",
+        expected,
+        actual,
+      });
     },
 
     toContain: (expected) => {
@@ -245,14 +307,14 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
           : actual instanceof Set
             ? actual.has(expected)
             : (actual as readonly unknown[]).includes(expected);
-      check(contains, `Expected ${JSON.stringify(actual)} ${phrase} contain ${JSON.stringify(expected)}`);
+      check(contains, `Expected ${stringify(actual)} ${phrase} contain ${stringify(expected)}`);
     },
 
     toContainEqual: (expected) => {
       assert(Array.isArray(actual) || actual instanceof Set, "Expected an array or Set");
       const items = actual instanceof Set ? [...actual] : (actual as readonly unknown[]);
       const contains = items.some((item) => deepEqual(item, expected));
-      check(contains, `Expected ${JSON.stringify(actual)} ${phrase} contain an item equal to ${JSON.stringify(expected)}`);
+      check(contains, `Expected ${stringify(actual)} ${phrase} contain an item equal to ${stringify(expected)}`);
     },
 
     toThrow: (errorMatch) => {
@@ -301,7 +363,18 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       const calls = (actual as Mock).mock.calls;
       const match = calls.some((args) => deepEqual(args, expected));
-      check(match, `Expected mock ${phrase} have been called with ${JSON.stringify(expected)} but got ${JSON.stringify(calls)}`);
+      // With one call, diff against its arguments; with several, against the list of all calls.
+      compare(
+        match,
+        `Expected mock ${phrase} have been called with ${stringify(expected)} but got ${stringify(calls)}`,
+        calls.length > 0
+          ? {
+              matcher: "toHaveBeenCalledWith",
+              expected: calls.length > 1 ? calls.map(() => expected) : expected,
+              actual: calls.length > 1 ? calls : calls[0],
+            }
+          : undefined,
+      );
     },
 
     toHaveBeenLastCalledWith: (...expected: unknown[]) => {
@@ -309,9 +382,10 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       const calls = (actual as Mock).mock.calls;
       const last = calls[calls.length - 1];
       const match = calls.length > 0 && deepEqual(last, expected);
-      check(
+      compare(
         match,
-        `Expected mock ${phrase} have last been called with ${JSON.stringify(expected)} but got ${calls.length > 0 ? JSON.stringify(last) : "no calls"}`,
+        `Expected mock ${phrase} have last been called with ${stringify(expected)} but got ${calls.length > 0 ? stringify(last) : "no calls"}`,
+        calls.length > 0 ? { matcher: "toHaveBeenLastCalledWith", expected, actual: last } : undefined,
       );
     },
 
@@ -321,9 +395,10 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       const calls = (actual as Mock).mock.calls;
       const call = calls[n - 1];
       const match = call !== undefined && deepEqual(call, expected);
-      check(
+      compare(
         match,
-        `Expected mock ${phrase} have been called on call ${n} with ${JSON.stringify(expected)} but got ${call !== undefined ? JSON.stringify(call) : "no such call"}`,
+        `Expected mock ${phrase} have been called on call ${n} with ${stringify(expected)} but got ${call !== undefined ? stringify(call) : "no such call"}`,
+        call !== undefined ? { matcher: "toHaveBeenNthCalledWith", expected, actual: call } : undefined,
       );
     },
   };

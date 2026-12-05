@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { Device } from "frida";
-import type { RunSummary } from "../../src/host/protocol.js";
+import type { RunSummary, TestResult } from "../../src/host/protocol.js";
 import { TestRunner, type TestRunnerOptions } from "../../src/host/runner.js";
 
 type Handler = (...args: any[]) => void;
@@ -37,6 +37,8 @@ function setup(opts: { wasSpawned?: boolean; options?: TestRunnerOptions } = {})
     load: jest.fn(async () => {}),
     unload: jest.fn(async () => {}),
     post: jest.fn((_message: unknown) => {}),
+    // Frida's default log handler, which prints; the runner wraps it.
+    logHandler: jest.fn((_level: string, _text: string) => {}),
     exports: { runTests: jest.fn(async (_v: boolean, _o?: unknown): Promise<RunSummary> => summary) },
   };
   const session = {
@@ -52,7 +54,10 @@ function setup(opts: { wasSpawned?: boolean; options?: TestRunnerOptions } = {})
   const runner = new TestRunner(device as unknown as Device, { pid: 42, wasSpawned: opts.wasSpawned ?? false }, "BUNDLE", true, opts.options);
   /** Sends `payload` from the agent, as `send(payload)` would. */
   const send = (payload: unknown) => message.emit({ type: "send", payload }, null);
-  return { runner, device, session, script, message, destroyed, detached, send };
+  const defaultLogHandler = script.logHandler;
+  /** Logs `text` from the agent, as `console.log(text)` would. */
+  const logs = (text: string, level = "info") => (script.logHandler as (level: string, text: string) => void)(level, text);
+  return { runner, device, session, script, message, destroyed, detached, send, defaultLogHandler, logs };
 }
 
 /** Makes the agent's `runTests` RPC hang, the way it does while tests run, until the returned function settles it. */
@@ -569,6 +574,122 @@ describe("TestRunner", () => {
       detached.emit("process-terminated", null);
       await expect(runner.runTests()).resolves.toBe(summary);
       detached.emit("application-requested", null);
+    });
+  });
+
+  describe("test names, locations, output and events", () => {
+    const at = (line: number) => ({ file: "../../../tests/a.test.ts", line, column: 3 });
+    const resolvedAt = (line: number) => ({ file: "tests/a.test.ts", line, column: 3 });
+    const options = (events: unknown[] = []): TestRunnerOptions => ({ projectRoot: process.cwd(), onEvent: (event) => events.push(event) });
+
+    it("passes the test name pattern to the agent", async () => {
+      const { runner, script } = setup({ options: { testNamePattern: "ssl" } });
+      await runner.initialize();
+      await runner.runTests();
+      expect(script.exports.runTests).toHaveBeenCalledWith(true, { acknowledgeSteps: true, testNamePattern: "ssl" });
+    });
+
+    it("still prints what the agent logs", async () => {
+      const { runner, defaultLogHandler, logs } = setup();
+      await runner.initialize();
+      logs("loaded", "warning");
+      expect(defaultLogHandler).toHaveBeenCalledWith("warning", "loaded");
+    });
+
+    it("streams a run's events, with what each test logged and where it was declared", async () => {
+      const events: unknown[] = [];
+      const { runner, script, send, logs } = setup({ options: options(events) });
+      await runner.initialize();
+      const leaf: TestResult = { name: "t", status: "passed", durationMs: 1, location: at(3) };
+      const skipped: TestResult = { name: "u", status: "skipped", durationMs: 0, location: at(4) };
+      const tree: TestResult = { name: "s", status: "passed", durationMs: 2, location: at(1), children: [leaf, skipped] };
+      script.exports.runTests.mockImplementationOnce(async () => {
+        send({ type: "run-started", suites: [{ name: "s", tests: 2 }] });
+        send({ type: "test-suite-started", name: "s" });
+        logs("outside any test");
+        send({ type: "step-started", suite: "s", path: ["s", "t"], step: "beforeEach", timeoutMs: 5, location: at(3) });
+        logs("from beforeEach");
+        send({ type: "step-started", suite: "s", path: ["s", "t"], step: "test", timeoutMs: 5, location: at(3) });
+        logs("from the test", "error");
+        send({ type: "test-finished", suite: "s", path: ["s", "t"], result: structuredClone(leaf) });
+        send({ type: "test-suite-finished", name: "s", result: { name: "s", status: "passed", testResult: structuredClone(tree) } });
+        return { ...summary, total: 2, skipped: 1, testSuitesResults: [{ name: "s", status: "passed", testResult: structuredClone(tree) }] };
+      });
+
+      const result = await runner.runTests();
+
+      const output = [
+        { level: "info", text: "from beforeEach" },
+        { level: "error", text: "from the test" },
+      ];
+      const expectedLeaf = { ...leaf, location: resolvedAt(3), output };
+      expect(result.testSuitesResults[0].testResult).toEqual({
+        ...tree,
+        location: resolvedAt(1),
+        children: [expectedLeaf, { ...skipped, location: resolvedAt(4) }],
+      });
+      expect(events).toEqual([
+        { type: "plan", suites: [{ name: "s", tests: 2 }] },
+        { type: "suite-start", name: "s" },
+        { type: "output", level: "info", text: "outside any test" },
+        { type: "output", level: "info", text: "from beforeEach", suite: "s", path: ["s", "t"], step: "beforeEach", location: resolvedAt(3) },
+        { type: "test-start", suite: "s", path: ["s", "t"], location: resolvedAt(3) },
+        { type: "output", level: "error", text: "from the test", suite: "s", path: ["s", "t"], step: "test", location: resolvedAt(3) },
+        { type: "test", suite: "s", path: ["s", "t"], result: expectedLeaf },
+        // The skipped test never ran: it is reported when its suite finishes.
+        { type: "test", suite: "s", path: ["s", "u"], result: { ...skipped, location: resolvedAt(4) } },
+        { type: "suite", result: expect.objectContaining({ name: "s" }) },
+      ]);
+    });
+
+    it("keeps the output of tests with the same name apart, in run order", async () => {
+      const { runner, script, send, logs } = setup({ options: options() });
+      await runner.initialize();
+      const leaf = (name: string): TestResult => ({ name, status: "passed", durationMs: 0 });
+      script.exports.runTests.mockImplementationOnce(async () => {
+        for (const text of ["first", "second"]) {
+          send({ type: "step-started", suite: "s", path: ["s", "t"], step: "test", timeoutMs: 5 });
+          logs(text);
+          send({ type: "test-finished", suite: "s", path: ["s", "t"], result: leaf("t") });
+        }
+        const tree: TestResult = { name: "s", status: "passed", durationMs: 0, children: [leaf("t"), leaf("t")] };
+        return { ...summary, testSuitesResults: [{ name: "s", status: "passed", testResult: tree }] };
+      });
+      const result = await runner.runTests();
+      expect(result.testSuitesResults[0].testResult?.children?.map((child) => child.output?.[0].text)).toEqual(["first", "second"]);
+    });
+
+    it("reports the test that was running when the target died, with its output and location", async () => {
+      jest.useFakeTimers();
+      try {
+        const events: { type: string; path?: string[]; result?: { output?: unknown; location?: unknown } }[] = [];
+        const { runner, script, send, logs, detached } = setup({ options: options(events as unknown[]) });
+        await runner.initialize();
+        hangRunTests(script);
+        const run = runner.runTests();
+        send({ type: "run-started", suites: [{ name: "s", tests: 2 }] });
+        send({ type: "test-suite-started", name: "s" });
+        send({ type: "step-started", suite: "s", path: ["s", "t"], step: "test", timeoutMs: 5, location: at(3) });
+        logs("last words");
+        detached.emit("process-terminated", null);
+        const result = await run;
+
+        const crashed = result.testSuitesResults[0].testResult?.children?.[0];
+        expect(crashed).toMatchObject({
+          name: "t",
+          failureReason: "crashed",
+          location: resolvedAt(3),
+          output: [{ level: "info", text: "last words" }],
+        });
+        const tests = events.filter((event) => event.type === "test");
+        expect(tests.map((event) => event.path)).toEqual([
+          ["s", "t"],
+          ["s", "1 test(s) not run"],
+        ]);
+        expect(tests[0].result?.output).toEqual([{ level: "info", text: "last words" }]);
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });

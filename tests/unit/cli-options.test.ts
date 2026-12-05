@@ -128,6 +128,19 @@ describe("parseCliOptions", () => {
       expect(() => parse("-t inf -f x ./t")).toThrow(/timeout must be/);
     });
 
+    it("parses -g/--test-name-pattern and rejects an invalid regular expression", () => {
+      expect(parse("-f x -g ssl|pinning ./t").runner.testNamePattern).toBe("ssl|pinning");
+      expect(parse("-f x --test-name-pattern ^Hooks ./t").runner.testNamePattern).toBe("^Hooks");
+      expect(parse("-f x ./t").runner).not.toHaveProperty("testNamePattern");
+      expect(() => parse("-f x -g ( ./t")).toThrow(/Invalid --test-name-pattern "\("/);
+    });
+
+    it("parses --reporter", () => {
+      expect(parse("-f x ./t").reporter).toBe("pretty");
+      expect(parse("-f x --reporter ndjson ./t").reporter).toBe("ndjson");
+      expect(() => parse("-f x --reporter json ./t")).toThrow(/Invalid --reporter "json": must be one of pretty, ndjson/);
+    });
+
     it("keeps the checks of --isolate", () => {
       expect(() => parse("-p 3 --isolate ./t")).toThrow(/--isolate requires/);
       expect(() => parse("-f x --isolate -w ./t")).toThrow(/--isolate cannot be combined/);

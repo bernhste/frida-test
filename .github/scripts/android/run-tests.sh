@@ -21,6 +21,10 @@ if [ "$cli_status" -eq 0 ]; then
   timeout --kill-after=30 "$RUN_TIMEOUT" node ./tests/integration/cli/aborted-run.mjs "${TARGET[@]}" >> test-output-android.log 2>&1
   cli_status=$?
 fi
+if [ "$cli_status" -eq 0 ]; then
+  timeout --kill-after=30 "$RUN_TIMEOUT" node ./tests/integration/cli/reporting.mjs "${TARGET[@]}" >> test-output-android.log 2>&1
+  cli_status=$?
+fi
 if [ "$status" -eq 0 ]; then
   status=$cli_status
 fi

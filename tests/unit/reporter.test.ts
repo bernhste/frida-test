@@ -45,6 +45,20 @@ describe("printTestSuiteResult", () => {
     expect(err.mock.calls.map((c) => c[0])).toEqual(["      Error: boom", "      a\n      b"]);
   });
 
+  it("prints a diff under a failed comparison", () => {
+    printTestSuiteResult({
+      name: "s",
+      status: "failed",
+      testResult: {
+        name: "t",
+        status: "failed",
+        durationMs: 1,
+        error: { message: "Expected 1 to be 2", matcher: "toBe", expected: "2", actual: "1" },
+      },
+    });
+    expect(strip(out(err))).toContain("    Error: Expected 1 to be 2\n    - Expected\n    + Received\n\n    - 2\n    + 1");
+  });
+
   it("warns when a non-skipped suite has no results", () => {
     printTestSuiteResult({ name: "empty", status: "passed" });
     expect(strip(out(err))).toContain('No results for test suite "empty".');

@@ -11,6 +11,7 @@ import { logger } from "./logger.js";
 import type { RunSummary } from "./protocol.js";
 import { printTestSuiteResult } from "./reporter/console.js";
 import { writeRunSummaryJson } from "./reporter/json.js";
+import { NdjsonReporter } from "./reporter/ndjson.js";
 import { printSummary } from "./reporter/summary.js";
 import { failedFileSummary, mergeRunSummaries } from "./run-summary.js";
 import { TestRunner, type TestRunnerOptions } from "./runner.js";
@@ -56,6 +57,10 @@ const usage = `
 
   Test options:
     -o, --out <path>                Path of the output file for JSON reporter (default: disabled)
+    -g, --test-name-pattern <regex> Run only tests whose full name (describe names and test name, joined by spaces)
+                                    matches REGEX, case-insensitively; the others are reported as skipped
+    --reporter <pretty|ndjson>      "ndjson" streams one JSON record per line to stdout, and prints for people to
+                                    stderr (default: pretty)
     -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables)
     -d, --delay <s>                 Start running the test suites after this many seconds (default: 0)
     --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
@@ -73,7 +78,28 @@ const usage = `
 /** Set when a run left a session that keeps the event loop alive (see `TestRunner.hasAbandonedSession`). */
 let mustExitExplicitly = false;
 
+/** Set with `--reporter ndjson`. */
+let ndjson: NdjsonReporter | undefined;
+/** Errors already reported as an ndjson `error` record. */
+const reportedErrors = new WeakSet<object>();
+
+function reportError(error: unknown): void {
+  if (ndjson === undefined || (typeof error === "object" && error !== null && reportedErrors.has(error))) return;
+  if (typeof error === "object" && error !== null) reportedErrors.add(error);
+  ndjson.error(error);
+}
+
 async function runOnceAndReport(run: () => Promise<RunSummary>, timeout: number, outPath: string | undefined): Promise<void> {
+  ndjson?.runStart();
+  try {
+    await runAndReport(run, timeout, outPath);
+  } catch (error) {
+    reportError(error);
+    throw error;
+  }
+}
+
+async function runAndReport(run: () => Promise<RunSummary>, timeout: number, outPath: string | undefined): Promise<void> {
   let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     if (timeout > 0) {
@@ -97,6 +123,7 @@ async function runOnceAndReport(run: () => Promise<RunSummary>, timeout: number,
   }
 
   printSummary(runSummary);
+  ndjson?.runEnd(runSummary);
 
   process.exitCode = exitCodeFor(runSummary);
 }
@@ -111,8 +138,23 @@ async function main(): Promise<void> {
 
   logger.setVerbose(options.verbose);
 
-  const { srcPaths: positionals, target: targetDef, spawn, delay, timeout } = options;
+  const { srcPaths: positionals, target: targetDef, delay, timeout } = options;
+  let spawn = options.spawn;
   const runnerOptions: TestRunnerOptions = options.runner;
+  if (options.reporter === "ndjson") {
+    const reporter = new NdjsonReporter();
+    ndjson = reporter;
+    runnerOptions.onEvent = (event) => reporter.event(event);
+    // stdout carries the records only: everything printed for people goes to stderr.
+    console.log = console.error;
+    // A program spawned on the local device inherits frida-test's stdout, and would write into the records: piped, its
+    // output becomes `target-output` records instead. On other devices it writes to the device's stdio, and piping is not
+    // always possible there (Android apps can't be spawned with redirected stdio).
+    if (options.device === "local") {
+      if (spawn.stdio === undefined) spawn = { ...spawn, stdio: "pipe" };
+      else if (spawn.stdio === "inherit") logger.warn("--stdio inherit: what the spawned program writes to stdout is mixed into the ndjson records");
+    }
+  }
   const bundleOptions: BundleAgentOptions = options.bundle;
 
   logger.info(`Collecting tests from ${positionals.join(", ")}...`);
@@ -172,6 +214,7 @@ async function main(): Promise<void> {
         await runFirst();
       } catch (error) {
         logger.error(`Run failed: ${(error as Error).message}`);
+        reportError(error);
         process.exitCode = 1;
       }
 
@@ -220,8 +263,9 @@ async function main(): Promise<void> {
  */
 function forwardSpawnedOutput(device: Device, spawn: SpawnSettings): () => void {
   if (spawn.stdio !== "pipe") return () => {};
-  const onOutput = (_pid: number, fd: number, data: Buffer): void => {
-    (fd === 2 ? process.stderr : process.stdout).write(data);
+  const onOutput = (pid: number, fd: number, data: Buffer): void => {
+    if (ndjson !== undefined) ndjson.targetOutput(pid, fd, data);
+    else (fd === 2 ? process.stderr : process.stdout).write(data);
   };
   device.output.connect(onOutput);
   return () => device.output.disconnect(onOutput);
@@ -265,7 +309,10 @@ class IsolatedRun {
         summaries.push(await runner.runTests());
       } catch (error) {
         const summary = failedFileSummary(name, error, Date.now() - start);
-        printTestSuiteResult(summary.testSuitesResults[0]);
+        const [suite] = summary.testSuitesResults;
+        printTestSuiteResult(suite);
+        if (suite.testResult !== undefined) this.runnerOptions.onEvent?.({ type: "test", suite: name, path: [name], result: suite.testResult });
+        this.runnerOptions.onEvent?.({ type: "suite", result: suite });
         summaries.push(summary);
       } finally {
         await this.dispose();
@@ -297,6 +344,7 @@ main()
       const msg = error instanceof Error ? error.message : String(error);
       logger.error(`Fatal error: ${msg}`);
     }
+    reportError(error);
     process.exitCode = 1;
   })
   .finally(() => {

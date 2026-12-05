@@ -389,6 +389,99 @@ describe("Basic Matcher", () => {
       await expect(Promise.reject(new TypeError("bad"))).rejects.toBeInstanceOf(TypeError);
     });
   });
+  describe("toMatch", () => {
+    it("should pass when a string contains a substring or matches a RegExp", () => {
+      expect("/data/data/org.example/files/db.sqlite").toMatch("org.example");
+      expect("/data/data/org.example/files/db.sqlite").toMatch(/\.sqlite$/);
+      expect("0x7ffd1234").not.toMatch(/^0x0/);
+    });
+    it("should fail when a string does not match", () => {
+      expect(() => {
+        expect("abc").toMatch("abd");
+      }).toThrow('Expected "abc" to match "abd"');
+      expect(() => {
+        expect("abc").toMatch(/^b/);
+      }).toThrow('Expected "abc" to match /^b/');
+      expect(() => {
+        expect("abc").not.toMatch(/b/);
+      }).toThrow("not to match");
+    });
+    it("should give the same answer every time for a global RegExp", () => {
+      const pattern = /a/g;
+      expect("a").toMatch(pattern);
+      expect("a").toMatch(pattern);
+    });
+    it("should reject a value that is not a string", () => {
+      expect(() => {
+        expect(42).toMatch("42");
+      }).toThrow("toMatch() expects a string");
+    });
+    it("should work with resolves", async () => {
+      await expect(Promise.resolve("hello world")).resolves.toMatch(/world/);
+    });
+  });
+
+  describe("failure details for a diff", () => {
+    type Details = { name?: string; matcher?: string; expected?: string; actual?: string };
+    const failureOf = (assertion: () => void): Details => {
+      try {
+        assertion();
+      } catch (error) {
+        return error as Details;
+      }
+      throw new Error("expected the assertion to fail");
+    };
+
+    it("should carry the formatted expected and received values of toEqual", () => {
+      const error = failureOf(() => expect({ b: [1, 2], a: "x" }).toEqual({ a: "x", b: [1, 3] }));
+      expect(error.name).toBe("AssertionError");
+      expect(error.matcher).toBe("toEqual");
+      expect(error.expected).toBe('{\n  a: "x",\n  b: [\n    1,\n    3,\n  ],\n}');
+      expect(error.actual).toBe('{\n  a: "x",\n  b: [\n    1,\n    2,\n  ],\n}');
+    });
+    it("should format values JSON loses, and Frida's own types", () => {
+      const error = failureOf(() =>
+        expect({ m: new Map([["k", 1]]), s: new Set([1]), u: undefined, n: NaN, z: -0, p: ptr("0x1234"), i: int64(-5) } as unknown).toEqual({}),
+      );
+      expect(error.actual).toBe(
+        '{\n  i: int64("-5"),\n  m: Map {\n    "k" => 1,\n  },\n  n: NaN,\n  p: ptr("0x1234"),\n  s: Set {\n    1,\n  },\n  u: undefined,\n  z: -0,\n}',
+      );
+    });
+    it("should format binary data and circular references", () => {
+      const circular: Record<string, unknown> = { name: "loop" };
+      circular.self = circular;
+      const error = failureOf(() => expect<unknown[]>([new Uint8Array([1, 255]).buffer, circular]).toEqual([]));
+      expect(error.actual).toBe('[\n  ArrayBuffer [01 ff],\n  {\n    name: "loop",\n    self: [Circular],\n  },\n]');
+    });
+    it("should fail an assertion on a circular value instead of throwing a TypeError", () => {
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      expect(() => expect(circular).toEqual({ self: {} })).toThrow(/^Expected \{\n  self: \[Circular\],\n\} to equal/);
+    });
+    it("should carry the values of toBe, toMatch, toMatchObject and toHaveProperty", () => {
+      expect(failureOf(() => expect(1).toBe(2))).toMatchObject({ matcher: "toBe", expected: "2", actual: "1" });
+      expect(failureOf(() => expect("abc").toMatch(/^b/))).toMatchObject({ matcher: "toMatch", expected: "/^b/", actual: '"abc"' });
+      expect(failureOf(() => expect({ a: 1, b: 2 }).toMatchObject({ a: 2 }))).toMatchObject({ matcher: "toMatchObject" });
+      expect(failureOf(() => expect({ a: { b: 1 } }).toHaveProperty("a.b", 2))).toMatchObject({ expected: "2", actual: "1" });
+    });
+    it("should carry the arguments of the call that a mock matcher compared", () => {
+      const mock = fn();
+      mock("open", 0);
+      expect(failureOf(() => expect(mock).toHaveBeenCalledWith("open", 1))).toMatchObject({
+        matcher: "toHaveBeenCalledWith",
+        expected: '[\n  "open",\n  1,\n]',
+        actual: '[\n  "open",\n  0,\n]',
+      });
+    });
+    it("should carry no values for a negated assertion or a check without a second value", () => {
+      expect(failureOf(() => expect(1).not.toBe(1)).expected).toBeUndefined();
+      expect(failureOf(() => expect(0).toBeTruthy()).expected).toBeUndefined();
+      expect(failureOf(() => expect({ a: 1 }).toHaveProperty("b", 1)).expected).toBeUndefined();
+    });
+    it("should still be an Error, so toThrow(Error) keeps matching assertion failures", () => {
+      expect(() => expect(1).toBe(2)).toThrow(Error);
+    });
+  });
 });
 
 export {};
