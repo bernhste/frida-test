@@ -273,7 +273,6 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `--pause` | Leave the spawned target paused until a test calls [`fridaTest.resume()`](#resuming-a-paused-target); resumed after the run if no test did (requires `-f`) |
 | `--kill-on-exit` | Kill the spawned target when the run is over |
 | `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
-| `--no-cache` | Skip the agent bundle cache and always recompile |
 | `-w, --watch` | Re-run on changes to `<dir...>`, reusing the spawned/attached target (see [Watch Mode](#watch-mode)) |
 | `-v, --verbose` | Enable verbose logging |
 | `-h, --help` | Shows the help message |
@@ -298,7 +297,15 @@ By default every test file runs in one agent inside one target process, so state
 
 ### Agent Bundle Caching
 
-Bundling (`frida-compile` plus typechecking) is skipped when nothing that went into the bundle has changed. Bundles are kept in `.frida-test-cache/bundles/`, selected by a hash of the agent runtime, your `tsconfig.json` and every collected `*.test.ts` file. Next to each bundle, a manifest lists every source file that frida-compile put into it (the modules your tests import, including those under `node_modules`) with a hash of its content; it is read from the source map in the bundle. A cached bundle is only used if every file in its manifest still exists with the same content, so changing a helper that a test file imports recompiles it. Pass `--no-cache` to force a recompile, or `-k`/`--keep` (which always recompiles so there's a fresh workdir to inspect).
+Bundling (`frida-compile` plus typechecking) is skipped when nothing that could change the bundle or its typecheck has changed; there is nothing to configure. Bundles are kept in `.frida-test-cache/bundles/`. A cached bundle is used only if all of these are unchanged:
+
+- the versions of frida-compile, frida and Node.js, and frida-test's agent runtime;
+- your `tsconfig.json` and any config it `extends`;
+- every TypeScript file in your project (`.ts`, `.tsx`, `.mts`, `.cts`, `.d.ts`; `node_modules` and dot-directories aside), so a change to a type-only import or a declaration file is typechecked again;
+- `package.json` and the lockfile, which pin the `@types` packages;
+- every file the bundle was built from, including modules under `node_modules`, listed in a manifest next to the bundle that is read from its source map.
+
+Editing a TypeScript file the tests don't use also recompiles; that costs time, never correctness. `-k`/`--keep` always recompiles, so there's a fresh workdir to inspect.
 
 ### Exit codes
 
@@ -348,7 +355,6 @@ frida-test-compile [options] <dir...>
 | --- | --- |
 | `-o, --out <path>` | Path of the output file for JSON reporter (default: disabled) |
 | `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
-| `--no-cache` | Skip the agent bundle cache and always recompile |
 | `-h, --help` | Shows the help message |
 
 ### `frida-test-compile` Examples

@@ -60,7 +60,6 @@ const usage = `
     -d, --delay <s>                 Start running the test suites after this many seconds (default: 0)
     --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
     -k, --keep                      Keep the generated agent bundle in .frida-test-cache/
-    --no-cache                      Skip the agent bundle cache and always recompile
     -w, --watch                     Re-run on changes to <src_path>... without re-spawning/re-attaching
     -v, --verbose                   Enable verbose logging
     -h, --help                      Show this help message

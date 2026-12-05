@@ -1,6 +1,7 @@
 import { createHash, type Hash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,8 +15,6 @@ const AGENT_BUNDLE_FILENAME = `${AGENT_ENTRYPOINT_BASENAME}.bundle.js`;
 export interface BundleAgentOptions {
   /** Keep the temporary workdir (rewritten agentRuntime.ts, scratch tsconfig, bundle) under .frida-test-cache/. */
   keep?: boolean;
-  /** Skip the content-addressed bundle cache and always recompile. */
-  noCache?: boolean;
 }
 
 function findPackageRoot(startDir: string): string | undefined {
@@ -92,14 +91,22 @@ async function hashDirectoryInto(dir: string, hash: Hash): Promise<void> {
   }
 }
 
-async function getFridaCompileVersion(projectRoot: string): Promise<string> {
+async function readPackageVersion(pkgPath: string): Promise<string | undefined> {
   try {
-    const pkgPath = path.join(projectRoot, "node_modules", "frida-compile", "package.json");
-    const pkg = JSON.parse(await readFile(pkgPath, "utf8")) as { version?: string };
-    return pkg.version ?? "unknown";
+    return (JSON.parse(await readFile(pkgPath, "utf8")) as { version?: string }).version;
   } catch {
-    return "unknown";
+    return undefined;
   }
+}
+
+/** The versions of frida-compile and of the frida it compiles with: frida's compiler does the bundling and typechecking. */
+async function getCompilerVersions(projectRoot: string): Promise<string> {
+  const fridaCompileDir = path.join(projectRoot, "node_modules", "frida-compile");
+  const fridaCompile = await readPackageVersion(path.join(fridaCompileDir, "package.json"));
+  const frida =
+    (await readPackageVersion(path.join(fridaCompileDir, "node_modules", "frida", "package.json"))) ??
+    (await readPackageVersion(path.join(projectRoot, "node_modules", "frida", "package.json")));
+  return `frida-compile@${fridaCompile ?? "unknown"} frida@${frida ?? "unknown"}`;
 }
 
 /**
@@ -108,15 +115,14 @@ async function getFridaCompileVersion(projectRoot: string): Promise<string> {
  */
 async function computeCacheKey(testSuitePaths: string[], agentRuntimeSrcDir: string, projectRoot: string): Promise<string> {
   const hash = createHash("sha256");
-  hash.update(await getFridaCompileVersion(projectRoot));
+  hash.update(await getCompilerVersions(projectRoot));
   hash.update(process.version);
 
   await hashDirectoryInto(agentRuntimeSrcDir, hash);
 
-  const tsconfigPath = path.join(projectRoot, "tsconfig.json");
-  if (existsSync(tsconfigPath)) {
-    hash.update("tsconfig.json");
-    hash.update(await readFile(tsconfigPath));
+  for (const configPath of await listTsconfigChain(path.join(projectRoot, "tsconfig.json"))) {
+    hash.update(configPath);
+    hash.update(await readFile(configPath));
   }
 
   for (const suitePath of [...testSuitePaths].sort()) {
@@ -124,7 +130,76 @@ async function computeCacheKey(testSuitePaths: string[], agentRuntimeSrcDir: str
     hash.update(await readFile(suitePath));
   }
 
+  for (const filePath of await listTypeInputs(projectRoot)) {
+    hash.update(path.relative(projectRoot, filePath));
+    hash.update(await readFile(filePath));
+  }
+
   return hash.digest("hex");
+}
+
+const TYPESCRIPT_FILE = /\.(?:ts|tsx|mts|cts)$/;
+const PACKAGE_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
+
+/**
+ * Files that can change the typecheck without changing the bundle, so its manifest can't list them: every TypeScript
+ * file of the project (type-only imports and `.d.ts` files emit no code) and the package manifest and lockfiles (for
+ * `@types` packages). Covering more than the bundle needs only costs a recompile now and then. `node_modules` and
+ * dot-directories (`.git`, `.frida-test-cache`) are skipped.
+ */
+async function listTypeInputs(projectRoot: string): Promise<string[]> {
+  const files = PACKAGE_FILES.map((name) => path.join(projectRoot, name)).filter((filePath) => existsSync(filePath));
+  const pending = [projectRoot];
+  while (pending.length > 0) {
+    const dir = pending.pop()!;
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const entryPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules" && !entry.name.startsWith(".")) pending.push(entryPath);
+      } else if (entry.isFile() && TYPESCRIPT_FILE.test(entry.name)) {
+        files.push(entryPath);
+      }
+    }
+  }
+  return files.sort();
+}
+
+/**
+ * The project's tsconfig.json and every config it extends, directly or not: compiler options set in any of them change
+ * the bundle. `extends` is read with a pattern rather than a JSONC parser; a value that can't be resolved is skipped.
+ */
+async function listTsconfigChain(tsconfigPath: string): Promise<string[]> {
+  const chain: string[] = [];
+  const pending = [tsconfigPath];
+  while (pending.length > 0) {
+    const configPath = pending.shift()!;
+    if (chain.includes(configPath) || !existsSync(configPath)) continue;
+    chain.push(configPath);
+    pending.push(...readExtends(await readFile(configPath, "utf8")).flatMap((spec) => resolveExtends(spec, configPath) ?? []));
+  }
+  return chain;
+}
+
+function readExtends(config: string): string[] {
+  const match = /"extends"\s*:\s*("(?:[^"\\]|\\.)*"|\[[^\]]*\])/.exec(config);
+  if (!match) return [];
+  return [...match[1]!.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!);
+}
+
+function resolveExtends(spec: string, fromConfig: string): string | undefined {
+  if (spec.startsWith(".") || path.isAbsolute(spec)) {
+    const resolved = path.resolve(path.dirname(fromConfig), spec);
+    return existsSync(resolved) || resolved.endsWith(".json") ? resolved : `${resolved}.json`;
+  }
+  const require = createRequire(fromConfig);
+  for (const candidate of [spec, `${spec}.json`, `${spec}/tsconfig.json`]) {
+    try {
+      return require.resolve(candidate);
+    } catch {
+      // try the next form
+    }
+  }
+  return undefined;
 }
 
 /** A source file that went into a cached bundle, with the SHA-256 of its content. */
@@ -283,7 +358,7 @@ async function prepareTypeCheckConfig(projectRoot: string, workDir: string): Pro
 }
 
 export async function bundleAgent(testSuitePaths: string[], options: BundleAgentOptions = {}): Promise<string> {
-  const { keep = false, noCache = false } = options;
+  const { keep = false } = options;
 
   if (testSuitePaths.length === 0) {
     throw new Error("bundleAgent requires at least one test suite path.");
@@ -299,7 +374,7 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
   const cachedBundlePath = path.join(cacheDir, `${cacheKey}.js`);
   const manifestPath = path.join(cacheDir, `${cacheKey}.json`);
 
-  if (!keep && !noCache && existsSync(cachedBundlePath) && (await isManifestCurrent(manifestPath))) {
+  if (!keep && existsSync(cachedBundlePath) && (await isManifestCurrent(manifestPath))) {
     logger.info(`Using cached agent bundle (${cacheKey.slice(0, 12)}).`);
     return await readFile(cachedBundlePath, "utf8");
   }

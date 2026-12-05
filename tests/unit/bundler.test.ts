@@ -74,6 +74,52 @@ describe("bundleAgent", () => {
     expect(second).toBe(first);
   });
 
+  it("recompiles when a tsconfig that tsconfig.json extends changes, directly or through another one", async () => {
+    await writeFixture("tsconfig.json", '{\n  // comment\n  "extends": "./configs/base",\n}');
+    await mkdir(join(root, "configs"));
+    await writeFixture("configs/base.json", '{ "extends": ["./strict.json"] }');
+    await writeFixture("configs/strict.json", '{ "compilerOptions": { "strict": true } }');
+    const suite = await writeFixture("a.test.ts", "// v1");
+
+    await bundleAgent([suite]);
+    await bundleAgent([suite]);
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+
+    await writeFixture("configs/strict.json", '{ "compilerOptions": { "strict": false } }');
+    await bundleAgent([suite]);
+    expect(execFileSync).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["a .d.ts file", "types/globals.d.ts"],
+    ["a module the tests only import types from", "types/shapes.ts"],
+    ["the lockfile", "package-lock.json"],
+  ])("recompiles when %s changes, though the bundle doesn't hold it", async (_what, file) => {
+    await mkdir(join(root, "types"));
+    await writeFixture(file, "// v1");
+    const suite = await writeFixture("a.test.ts", "// v1");
+
+    await bundleAgent([suite]);
+    await bundleAgent([suite]);
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+
+    await writeFixture(file, "// v2");
+    await bundleAgent([suite]);
+    expect(execFileSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores TypeScript files under node_modules and dot-directories", async () => {
+    await mkdir(join(root, "node_modules", "dep"), { recursive: true });
+    await mkdir(join(root, ".git"));
+    const suite = await writeFixture("a.test.ts", "// v1");
+
+    await bundleAgent([suite]);
+    await writeFixture("node_modules/dep/index.d.ts", "// new");
+    await writeFixture(".git/hook.ts", "// new");
+    await bundleAgent([suite]);
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+  });
+
   it("recompiles when a test suite file's content changes", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
     await bundleAgent([suite]);
@@ -81,15 +127,6 @@ describe("bundleAgent", () => {
 
     await writeFixture("a.test.ts", "// v2");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
-  });
-
-  it("bypasses the cache when noCache is set, even for identical inputs", async () => {
-    const suite = await writeFixture("a.test.ts", "// v1");
-    await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
-
-    await bundleAgent([suite], { noCache: true });
     expect(execFileSync).toHaveBeenCalledTimes(2);
   });
 
@@ -102,9 +139,9 @@ describe("bundleAgent", () => {
     expect(execFileSync).toHaveBeenCalledTimes(2);
   });
 
-  it("still writes a fresh cache entry after a keep/noCache-forced recompile", async () => {
+  it("still writes a fresh cache entry after a keep-forced recompile", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
-    await bundleAgent([suite], { noCache: true });
+    await bundleAgent([suite], { keep: true });
     expect(execFileSync).toHaveBeenCalledTimes(1);
 
     // a plain call right after should now hit the cache entry that the forced recompile just wrote
@@ -195,7 +232,7 @@ describe("bundleAgent", () => {
 
   it("cleans up the temporary workdir unless keep is set", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
-    await bundleAgent([suite], { noCache: true });
+    await bundleAgent([suite]);
 
     const entries = await readFile(join(root, ".frida-test-cache", ".gitignore"), "utf8");
     expect(entries).toBe("*\n");

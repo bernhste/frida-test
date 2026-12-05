@@ -168,7 +168,6 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       delay: { type: "string", short: "d", default: "0" },
       timeout: { type: "string", short: "t", default: "600" },
       keep: { type: "boolean", short: "k", default: false },
-      "no-cache": { type: "boolean", default: false },
       isolate: { type: "boolean", default: false },
       watch: { type: "boolean", short: "w", default: false },
       verbose: { type: "boolean", short: "v", default: false },
@@ -314,7 +313,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     timeout,
     watch: values.watch,
     isolate: values.isolate,
-    bundle: { keep: values.keep, noCache: values["no-cache"] },
+    bundle: { keep: values.keep },
     runner: { runtime, pause: values.pause, session },
   };
 }
