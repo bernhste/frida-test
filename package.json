@@ -76,6 +76,6 @@
   "allowScripts": {
     "@parcel/watcher": false,
     "@swc/core": false,
-    "frida@17.30.0": true
+    "frida@17.31.0": true
   }
 }

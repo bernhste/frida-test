@@ -2,12 +2,16 @@ import type { AgentMessage, HostMessage } from "frida-test/protocol.js";
 import { fn, type AnyFn, type Mock } from "./mock.js";
 import { spyOn } from "./spy.js";
 
+// Frida's GumJS globals, declared here so that a project's typecheck of the published types doesn't need frida-gum's.
+declare function send(message: unknown): void;
+declare function recv(type: string, callback: (message: unknown) => void): unknown;
+
 export interface FridaTest {
   fn(implementation?: AnyFn): Mock;
   spyOn<T extends object, K extends keyof T>(target: T, key: K): Mock;
   /**
-   * Resumes a target that `frida-test --suspended` spawned and kept suspended, and resolves once it runs. Resolves
-   * right away when the target is already running (attached, spawned without `--suspended`, or resumed before).
+   * Resumes a target that `frida-test --pause` spawned and kept paused, and resolves once it runs. Resolves
+   * right away when the target is already running (attached, spawned without `--pause`, or resumed before).
    */
   resume(): Promise<void>;
 }

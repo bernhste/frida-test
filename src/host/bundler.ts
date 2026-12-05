@@ -1,6 +1,6 @@
 import { createHash, type Hash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,9 +102,10 @@ async function getFridaCompileVersion(projectRoot: string): Promise<string> {
   }
 }
 
-// Content-addressed so an unchanged agent runtime, tsconfig, and set of test suites can skip
-// frida-compile entirely. Doesn't follow test suites' own imports, so a change to a shared helper
-// module they import (without touching the suite files themselves) won't invalidate the cache.
+/**
+ * Selects the cache entry for an agent runtime, tsconfig and set of test suites. The entry is only used if every
+ * other file that went into its bundle is unchanged as well (see `readBundleManifest`).
+ */
 async function computeCacheKey(testSuitePaths: string[], agentRuntimeSrcDir: string, projectRoot: string): Promise<string> {
   const hash = createHash("sha256");
   hash.update(await getFridaCompileVersion(projectRoot));
@@ -124,6 +125,145 @@ async function computeCacheKey(testSuitePaths: string[], agentRuntimeSrcDir: str
   }
 
   return hash.digest("hex");
+}
+
+/** A source file that went into a cached bundle, with the SHA-256 of its content. */
+export interface ManifestEntry {
+  path: string;
+  sha256: string;
+}
+
+async function hashFile(filePath: string): Promise<string> {
+  return createHash("sha256")
+    .update(await readFile(filePath))
+    .digest("hex");
+}
+
+/**
+ * Splits a Frida bundle into its modules. The bundle starts with a header: a `📦` line, one `<size> <name>` line per
+ * module (size in bytes), and a `✄` line. The modules follow in that order, separated by `\n✄\n`.
+ */
+export function parseFridaBundle(bundle: string): Map<string, string> | undefined {
+  const data = Buffer.from(bundle, "utf8");
+  const headerStart = Buffer.from("📦\n", "utf8");
+  if (!data.subarray(0, headerStart.length).equals(headerStart)) return undefined;
+
+  const headerEnd = data.indexOf("\n✄\n", 0, "utf8");
+  if (headerEnd === -1) return undefined;
+  const lines = data.subarray(headerStart.length, headerEnd).toString("utf8").split("\n");
+
+  const modules = new Map<string, string>();
+  const separatorLength = Buffer.byteLength("\n✄\n");
+  let offset = headerEnd + separatorLength;
+  for (const [i, line] of lines.entries()) {
+    const match = /^(\d+) (.+)$/.exec(line);
+    if (!match) return undefined;
+    const size = Number(match[1]);
+    if (offset + size > data.length) return undefined;
+    modules.set(match[2], data.subarray(offset, offset + size).toString("utf8"));
+    offset += size + (i < lines.length - 1 ? separatorLength : 0);
+  }
+  return modules;
+}
+
+/**
+ * Lists the source files frida-compile bundled, from the `sources` of the source map it embeds in the bundle. Those are
+ * relative to a base directory that depends on the tsconfig, so the base is found from the entrypoint's own entry.
+ * Returns undefined if the bundle has no usable source map.
+ */
+export function listBundleSources(bundle: string, entrypointPath: string): string[] | undefined {
+  const modules = parseFridaBundle(bundle);
+  if (modules === undefined) return undefined;
+
+  const mapSources: string[] = [];
+  for (const [name, content] of modules) {
+    if (!name.endsWith(".map")) continue;
+    try {
+      const map = JSON.parse(content) as { sources?: unknown; sourceRoot?: unknown };
+      if (!Array.isArray(map.sources)) return undefined;
+      const root = typeof map.sourceRoot === "string" ? map.sourceRoot : "";
+      for (const source of map.sources) {
+        if (typeof source === "string") mapSources.push(root ? path.posix.join(root, source) : source);
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  if (mapSources.length === 0) return undefined;
+
+  let base = findSourceBase(mapSources, entrypointPath);
+  if (base === undefined && existsSync(entrypointPath)) {
+    // frida-compile may see the real path, e.g. /private/tmp for /tmp on macOS.
+    base = findSourceBase(mapSources, realpathSync(entrypointPath));
+  }
+  if (base === undefined) return undefined;
+  return [...new Set(mapSources.map((source) => path.resolve(base, source)))];
+}
+
+/** A directory that `source` is relative to, given that it names the file at `absolutePath`. */
+function baseDirFor(source: string, absolutePath: string): string | undefined {
+  const segments = source.split("/");
+  let ups = 0;
+  while (segments[ups] === "..") ups++;
+  const rest = segments.slice(ups).filter((s) => s !== "." && s !== "");
+  const target = absolutePath.split(path.sep);
+  const tail = target.slice(target.length - rest.length);
+  if (rest.length === 0 || rest.length > target.length || tail.join("/") !== rest.join("/")) return undefined;
+  // Only the depth below this ancestor matters to path.resolve(), not the names.
+  const ancestor = target.slice(0, target.length - rest.length).join(path.sep) || path.sep;
+  return path.join(ancestor, ...Array<string>(ups).fill("_"));
+}
+
+function findSourceBase(sources: string[], entrypointPath: string): string | undefined {
+  const entryName = path.basename(entrypointPath);
+  for (const source of sources) {
+    if (path.posix.basename(source) !== entryName) continue;
+    const base = baseDirFor(source, entrypointPath);
+    if (base !== undefined && path.resolve(base, source) === entrypointPath) return base;
+  }
+  return undefined;
+}
+
+/**
+ * The manifest of a fresh bundle: every source file outside `workDir` (whose copy of the agent runtime the cache key
+ * already covers) with its hash. Undefined if the sources can't be determined, so the bundle must not be cached.
+ */
+async function buildBundleManifest(bundle: string, entrypointPath: string, workDir: string): Promise<ManifestEntry[] | undefined> {
+  const sources = listBundleSources(bundle, entrypointPath);
+  if (sources === undefined) return undefined;
+  const entries: ManifestEntry[] = [];
+  for (const source of sources.sort()) {
+    if (isInside(workDir, source) || (existsSync(workDir) && isInside(realpathSync(workDir), source))) continue;
+    if (!existsSync(source)) {
+      logger.info(`Bundle source ${source} is not a file; not tracking it in the bundle cache.`);
+      continue;
+    }
+    entries.push({ path: source, sha256: await hashFile(source) });
+  }
+  return entries;
+}
+
+function isInside(dir: string, file: string): boolean {
+  const relative = path.relative(dir, file);
+  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+/** Whether every file of a cache entry's manifest still exists with the same content. */
+async function isManifestCurrent(manifestPath: string): Promise<boolean> {
+  let entries: ManifestEntry[];
+  try {
+    entries = (JSON.parse(await readFile(manifestPath, "utf8")) as { files: ManifestEntry[] }).files;
+    if (!Array.isArray(entries)) return false;
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!existsSync(entry.path) || (await hashFile(entry.path)) !== entry.sha256) {
+      logger.info(`Cached agent bundle is out of date: ${entry.path} changed.`);
+      return false;
+    }
+  }
+  return true;
 }
 
 async function prepareTypeCheckConfig(projectRoot: string, workDir: string): Promise<void> {
@@ -157,8 +297,9 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
   const cacheDir = path.join(projectRoot, ".frida-test-cache", "bundles");
   const cacheKey = await computeCacheKey(testSuitePaths, agentRuntimeSrcDir, projectRoot);
   const cachedBundlePath = path.join(cacheDir, `${cacheKey}.js`);
+  const manifestPath = path.join(cacheDir, `${cacheKey}.json`);
 
-  if (!keep && !noCache && existsSync(cachedBundlePath)) {
+  if (!keep && !noCache && existsSync(cachedBundlePath) && (await isManifestCurrent(manifestPath))) {
     logger.info(`Using cached agent bundle (${cacheKey.slice(0, 12)}).`);
     return await readFile(cachedBundlePath, "utf8");
   }
@@ -210,8 +351,18 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
 
     const bundle = await readFile(outfilePath, "utf8");
 
+    const manifest = await buildBundleManifest(bundle, entrypointPath, workDir);
     await mkdir(cacheDir, { recursive: true });
-    await writeFile(cachedBundlePath, bundle, "utf8");
+    if (manifest === undefined) {
+      logger.warn("Could not list the source files of the agent bundle (no source map in it); it is not cached.");
+      await rm(cachedBundlePath, { force: true });
+      await rm(manifestPath, { force: true });
+    } else {
+      // The manifest is written last: an entry without one is never used.
+      await rm(manifestPath, { force: true });
+      await writeFile(cachedBundlePath, bundle, "utf8");
+      await writeFile(manifestPath, JSON.stringify({ files: manifest }, null, 2), "utf8");
+    }
 
     return bundle;
   } finally {

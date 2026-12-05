@@ -1,4 +1,4 @@
-import type { Device, Process } from "frida";
+import type { Device, SpawnOptions, Stdio } from "frida";
 
 export interface Target {
   pid: number;
@@ -6,12 +6,28 @@ export interface Target {
 }
 export type TargetDef = { file: string } | { frontmost: true } | { name: string } | { identifier: string } | { pid: number };
 
-export async function resolveTarget(device: Device, targetDef: TargetDef): Promise<Target> {
+/** frida's spawn options: `--stdio`, `--env` and `--aux`. */
+export interface SpawnSettings {
+  stdio?: "inherit" | "pipe";
+  env?: Record<string, string>;
+  aux?: Record<string, string | boolean | number>;
+}
+
+function toSpawnOptions(settings: SpawnSettings): SpawnOptions | undefined {
+  const options: SpawnOptions = { ...settings.aux };
+  if (settings.stdio !== undefined) options.stdio = settings.stdio as Stdio;
+  if (settings.env !== undefined && Object.keys(settings.env).length > 0) options.env = settings.env;
+  return Object.keys(options).length > 0 ? options : undefined;
+}
+
+/** Resolves `targetDef` on `device` the way frida's CLI does, spawning with `spawn` for -f. */
+export async function resolveTarget(device: Device, targetDef: TargetDef, spawn: SpawnSettings = {}): Promise<Target> {
   // Spawn target binary or app (-f, --file)
   if ("file" in targetDef) {
     const file = targetDef.file.trim();
     if (!file) throw new Error("Target file/program must not be empty");
-    const pid = await device.spawn(file);
+    const options = toSpawnOptions(spawn);
+    const pid = options === undefined ? await device.spawn(file) : await device.spawn(file, options);
     return { pid, wasSpawned: true };
   }
 
@@ -24,50 +40,30 @@ export async function resolveTarget(device: Device, targetDef: TargetDef): Promi
   if ("frontmost" in targetDef) {
     const app = await device.getFrontmostApplication();
     if (!app) {
-      throw new Error("No frontmost application found on the target device");
+      throw new Error(`No frontmost application on ${device.name}`);
     }
     return { pid: app.pid, wasSpawned: false };
   }
 
-  // Attach by process name (-n, --attach-name)
+  // Attach by process name (-n, --attach-name): a case-insensitive glob, like frida's
   if ("name" in targetDef) {
     const targetName = targetDef.name.trim();
     if (!targetName) throw new Error("Target process name must not be empty");
-
-    const processes = await device.enumerateProcesses();
-    const needle = targetName.toLowerCase();
-
-    const tierFilters: Array<(p: Process) => boolean> = [
-      (p) => p.name === targetName,
-      (p) => p.name.toLowerCase() === needle,
-      (p) => p.name.toLowerCase().includes(needle),
-    ];
-    let matches: Process[] = [];
-    for (const matchesTier of tierFilters) {
-      matches = processes.filter(matchesTier);
-      if (matches.length > 0) break;
-    }
-
-    if (matches.length === 0) {
-      throw new Error(`No running process matching '${targetName}' was found.`);
-    }
-    if (matches.length > 1) {
-      const names = matches.map((p) => `${p.name} (pid ${p.pid})`).join(", ");
-      throw new Error(`Ambiguous process target '${targetName}', matches: ${names}`);
-    }
-    return { pid: matches[0].pid, wasSpawned: false };
+    const process = await device.getProcess(targetName);
+    return { pid: process.pid, wasSpawned: false };
   }
 
-  // Attach to running application by identifier (-N, --attach-identifier) without spawning
+  // Attach to running application by identifier (-N, --attach-identifier), case-insensitive like frida's
   const identifier = targetDef.identifier.trim();
   if (!identifier) throw new Error("Target identifier must not be empty");
 
-  const apps = await device.enumerateApplications();
-  const matchedApp = apps.find((a) => a.identifier === identifier);
-
-  if (!matchedApp || !matchedApp.pid) {
-    throw new Error(`Application '${identifier}' is not currently running.`);
+  const needle = identifier.toLowerCase();
+  const matching = (await device.enumerateApplications()).filter((a) => a.identifier.toLowerCase() === needle);
+  if (matching.length > 1) {
+    throw new Error(`Ambiguous identifier; it matches: ${matching.map((a) => `${a.identifier} (pid: ${a.pid})`).join(", ")}`);
   }
-
-  return { pid: matchedApp.pid, wasSpawned: false };
+  if (matching.length === 0 || !matching[0].pid) {
+    throw new Error(`Unable to find process with identifier '${identifier}'`);
+  }
+  return { pid: matching[0].pid, wasSpawned: false };
 }

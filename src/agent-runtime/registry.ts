@@ -12,6 +12,11 @@ import {
   type TestSuiteResult,
 } from "frida-test/protocol.js";
 
+// Frida's GumJS globals, declared here so that a project's typecheck of the published types doesn't need frida-gum's.
+declare function recv(type: string, callback: (message: unknown) => void): unknown;
+declare function setTimeout(callback: () => void, delay: number): unknown;
+declare function clearTimeout(id: unknown): void;
+
 export type TestFn = () => void | Promise<void>;
 export type HookFn = () => void | Promise<void>;
 

@@ -50,7 +50,7 @@ export type AgentMessage =
   | { type: "step-started"; suite?: string; path: string[]; step: StepKind; timeoutMs: number }
   | { type: "test-finished"; suite: string; path: string[]; result: TestResult }
   | { type: "test-suite-finished"; name: string; result: TestSuiteResult }
-  /** Sent by `fridaTest.resume()`; the host resumes a target spawned with `--suspended` and answers with `resume-ack`. */
+  /** Sent by `fridaTest.resume()`; the host resumes a target spawned with `--pause` and answers with `resume-ack`. */
   | { type: "resume-request" }
   | { type: "run-finished" };
 

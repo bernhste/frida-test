@@ -5,7 +5,7 @@
 //
 // Usage: node tests/e2e/load-error.mjs <frida-test device and target options>
 //   -U -f com.android.settings   Android device or emulator (npm run test:e2e:android)
-//   -f /bin/cat                  local device; cat waits on the stdin this script keeps open
+//   -D local -f /bin/cat         local device; cat waits on the stdin this script keeps open
 //
 // Needs the host CLI to be built (npm run build).
 import assert from "node:assert/strict";

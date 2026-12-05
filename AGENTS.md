@@ -39,7 +39,7 @@ The codebase is split into two distinct runtimes with strict boundaries:
 - **Dry-run compile & typecheck `src/agent-runtime/` + integration suites (no device needed)**:
   `npm run build && node ./bin/frida-test-compile.js ./tests/integration -o /tmp/frida-test-agent.js`
 - **Run Android integration tests**: `npm run test:integration:android`
-- **Run CLI end-to-end checks**: `npm run test:e2e:android`, or on the local device `npm run build && node ./tests/e2e/load-error.mjs -f /bin/cat && node ./tests/e2e/aborted-run.mjs -f /bin/cat`
+- **Run CLI end-to-end checks**: `npm run test:e2e:android`, or on the local device `npm run build && node ./tests/e2e/load-error.mjs -D local -f /bin/cat && node ./tests/e2e/aborted-run.mjs -D local -f /bin/cat`
 
 ## Coding & Maintenance Conventions
 

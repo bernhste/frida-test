@@ -8,14 +8,17 @@ jest.mock("frida", () => {
       getUsbDevice: jest.fn(async () => "usb"),
       getLocalDevice: jest.fn(async () => "local"),
       getRemoteDevice: jest.fn(async () => "remote"),
-      getDevice: jest.fn(async (id: string) => `id:${id}`),
+      getDevice: jest.fn(async (id: string) => {
+        if (id === "missing") throw new Error("Device not found");
+        return `id:${id}`;
+      }),
       getDeviceManager: jest.fn(() => manager),
     },
   };
 });
 
 const { resolveDevice } = require("../../src/host/device.js") as typeof import("../../src/host/device.js");
-const frida = (jest.requireMock("frida") as { default: { getDeviceManager: () => { addRemoteDevice: jest.Mock } } }).default;
+const frida = (jest.requireMock("frida") as { default: { getDevice: jest.Mock; getDeviceManager: () => { addRemoteDevice: jest.Mock } } }).default;
 const manager = frida.getDeviceManager();
 
 beforeEach(() => {
@@ -48,5 +51,17 @@ describe("resolveDevice", () => {
       token: "t",
       keepaliveInterval: 5,
     });
+  });
+
+  it("fails like frida when a device id is unknown", async () => {
+    await expect(resolveDevice({ id: "missing" })).rejects.toThrow("Device 'missing' not found");
+  });
+
+  it("applies --device-option values to the device", async () => {
+    const device = { overrideOption: jest.fn() };
+    frida.getDevice.mockResolvedValueOnce(device as never);
+    expect(await resolveDevice({ id: "abc" }, { "control-endpoint": "localabstract:/x", debug: true })).toBe(device);
+    expect(device.overrideOption).toHaveBeenCalledWith("control-endpoint", "localabstract:/x");
+    expect(device.overrideOption).toHaveBeenCalledWith("debug", true);
   });
 });

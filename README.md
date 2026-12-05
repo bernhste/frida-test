@@ -168,9 +168,9 @@ describe('Logger', () => {
 });
 ```
 
-### Resuming a Suspended Target
+### Resuming a Paused Target
 
-`fridaTest.resume()` resumes a target that `frida-test --suspended` spawned and kept suspended, and resolves once it runs. It lets a test install hooks before any of the app's code runs, then start the app and check what the hooks saw:
+`fridaTest.resume()` resumes a target that `frida-test --pause` spawned and kept paused, and resolves once it runs. It lets a test install hooks before any of the app's code runs, then start the app and check what the hooks saw:
 
 ```typescript
 it('sees the first call to open()', async () => {
@@ -182,7 +182,7 @@ it('sees the first call to open()', async () => {
 });
 ```
 
-When the target is already running (attached, spawned without `--suspended`, or resumed by an earlier test), `fridaTest.resume()` resolves right away. Without `--suspended`, nothing changes: the target is resumed as soon as the agent has loaded. The promise only resolves when `frida-test` runs the agent; an agent built with `frida-test-compile` and loaded by another host waits forever for the host's answer.
+When the target is already running (attached, spawned without `--pause`, or resumed by an earlier test), `fridaTest.resume()` resolves right away. Without `--pause`, nothing changes: the target is resumed as soon as the agent has loaded. The promise only resolves when `frida-test` runs the agent; an agent built with `frida-test-compile` and loaded by another host waits forever for the host's answer.
 
 ### Setup and Teardown
 
@@ -227,6 +227,17 @@ describe('ClassLoader', () => {
 frida-test [options] <dir...>
 ```
 
+The device, target and session options are those of Frida's own CLI with the test directories. Like `frida`, `frida-test` uses the local device unless told otherwise, and reads these environment variables:
+
+| Environment variable | Description |
+| --- | --- |
+| `FRIDA_DEVICE` | The device ID to use when none of `-D`, `-U`, `-R` and `-H` is given |
+| `FRIDA_HOST` | The remote frida-server to use when none of `-D`, `-U`, `-R` and `-H` is given and `FRIDA_DEVICE` is not set |
+| `FRIDA_CERTIFICATE`, `FRIDA_ORIGIN`, `FRIDA_TOKEN` | Defaults for `--certificate`, `--origin` and `--token` |
+| `FRIDA_DEVICE_OPTIONS` | Device options, as with `--device-option`, separated by spaces (shell quoting applies) |
+
+Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Remote options (`--certificate`, `--origin`, `--token`, `--keepalive-interval`) only apply with `-R` or `-H`.
+
 ### Options
 
 | Option | Description |
@@ -239,17 +250,28 @@ frida-test [options] <dir...>
 | `--origin <origin>` | Connect to remote server with "Origin" header set to ORIGIN |
 | `--token <token>` | Authenticate with HOST using TOKEN |
 | `--keepalive-interval <interval>` | Set keepalive interval in seconds, or 0 to disable (defaults to -1) |
+| `--device-option <option>` | Override a backend-specific option, such as `control-endpoint=(string)localabstract:/my-frida-server` (types: `string`, `bool`, `int`) |
 | `-f, --file <target>` | Spawn FILE |
 | `-F, --attach-frontmost` | Attach to frontmost application |
 | `-n, --attach-name <name>` | Attach to NAME |
 | `-N, --attach-identifier <id>` | Attach to IDENTIFIER |
 | `-p, --attach-pid <pid>` | Attach to PID |
+| `--stdio <inherit\|pipe>` | Stdio behavior when spawning (defaults to `inherit`); with `pipe`, the program's output is printed by `frida-test` |
+| `--env <KEY=VALUE>` | Set an environment variable when spawning (may be used multiple times) |
+| `--aux <option>` | Set aux option when spawning, such as `uid=(int)42` (types: `string`, `bool`, `int`) |
+| `--realm <native\|emulated>` | Realm to attach in |
+| `--exceptor <full\|handler-only\|off>` | Configure the exception handling mode |
+| `--disable-unwind-broker` | Disable the unwind broker |
+| `--disable-exit-monitor` | Disable the exit monitor. Messages a test sends right before the target exits can then get lost |
+| `--disable-thread-suspend-monitor` | Disable the thread suspend monitor |
+| `--linker-notifier-offset <offset>` | Add a linker notifier OFFSET (may be specified multiple times) |
 | `-o, --out <path>` | Path of the output file for JSON reporter (default: disabled) |
-| `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables) |
+| `-t, --timeout <s>` | Abort the run after this many seconds, or `inf` to run forever (default: `600`, `0` disables too) |
 | `-d, --delay <s>` | Start running the test suites after this many seconds (default: `0`) |
-| `--runtime <qjs\|v8>` | GumJS runtime to run the tests in (default: Frida's default, QuickJS) |
+| `--runtime <qjs\|v8>` | Script runtime to run the tests in (default: Frida's default, QuickJS) |
 | `--isolate` | Run each test file in a freshly spawned target, killed afterwards (requires `-f`; see [Isolating Test Files](#isolating-test-files)) |
-| `--suspended` | Keep the spawned target suspended until a test calls [`fridaTest.resume()`](#resuming-a-suspended-target); resumed after the run if no test did (requires `-f`) |
+| `--pause` | Leave the spawned target paused until a test calls [`fridaTest.resume()`](#resuming-a-paused-target); resumed after the run if no test did (requires `-f`) |
+| `--kill-on-exit` | Kill the spawned target when the run is over |
 | `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
 | `--no-cache` | Skip the agent bundle cache and always recompile |
 | `-w, --watch` | Re-run on changes to `<dir...>`, reusing the spawned/attached target (see [Watch Mode](#watch-mode)) |
@@ -276,7 +298,7 @@ By default every test file runs in one agent inside one target process, so state
 
 ### Agent Bundle Caching
 
-Bundling (`frida-compile` plus typechecking) is skipped when nothing relevant has changed: `frida-test` hashes the agent runtime, your `tsconfig.json`, and the content of every collected `*.test.ts` file, and reuses the matching bundle from `.frida-test-cache/bundles/` if one exists. Changing a shared helper that a test file imports - without touching the test file itself - isn't tracked by this cache; pass `--no-cache` to force a recompile, or `-k`/`--keep` (which always recompiles so there's a fresh workdir to inspect).
+Bundling (`frida-compile` plus typechecking) is skipped when nothing that went into the bundle has changed. Bundles are kept in `.frida-test-cache/bundles/`, selected by a hash of the agent runtime, your `tsconfig.json` and every collected `*.test.ts` file. Next to each bundle, a manifest lists every source file that frida-compile put into it (the modules your tests import, including those under `node_modules`) with a hash of its content; it is read from the source map in the bundle. A cached bundle is only used if every file in its manifest still exists with the same content, so changing a helper that a test file imports recompiles it. Pass `--no-cache` to force a recompile, or `-k`/`--keep` (which always recompiles so there's a fresh workdir to inspect).
 
 ### Exit codes
 
@@ -302,8 +324,11 @@ frida-test -U -N org.owasp.mastestapp.MASTestApp-iOS ./tests/ios ./tests/shared
 # Run each test file in its own freshly spawned app, in the V8 runtime
 frida-test -U -f org.owasp.mastestapp --isolate --runtime v8 ./tests/android
 
-# Hook before the app runs: the app stays suspended until a test calls fridaTest.resume()
-frida-test -U -f org.owasp.mastestapp --suspended ./tests/startup
+# Hook before the app runs: the app stays paused until a test calls fridaTest.resume()
+frida-test -U -f org.owasp.mastestapp --pause ./tests/startup
+
+# Choose the device through the environment, as with frida
+FRIDA_DEVICE=emulator-5554 frida-test -f org.owasp.mastestapp ./tests/android
 
 # Connect to a remote frida-server on HOST with authentication
 frida-test -H 192.168.1.10:27042 --token secret -p 4926 ./tests/shared

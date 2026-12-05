@@ -45,7 +45,7 @@ function setup(opts: { wasSpawned?: boolean; options?: TestRunnerOptions } = {})
     detach: jest.fn(async () => {}),
   };
   const device = {
-    attach: jest.fn(async (_pid: number) => session),
+    attach: jest.fn(async (_pid: number, _options?: unknown) => session),
     resume: jest.fn(async (_pid: number) => {}),
     kill: jest.fn(async (_pid: number) => {}),
   };
@@ -90,6 +90,12 @@ describe("TestRunner", () => {
     expect(session.createScript).toHaveBeenCalledWith("BUNDLE");
     expect(script.load).toHaveBeenCalled();
     expect(device.resume).not.toHaveBeenCalled();
+  });
+
+  it("attaches with the given session options", async () => {
+    const { runner, device } = setup({ options: { session: { exitMonitor: false, realm: "emulated" as never } } });
+    await runner.initialize();
+    expect(device.attach).toHaveBeenCalledWith(42, { exitMonitor: false, realm: "emulated" });
   });
 
   it("resumes a spawned target after loading the script", async () => {
@@ -343,8 +349,8 @@ describe("TestRunner", () => {
       expect(session.createScript).toHaveBeenCalledWith("BUNDLE", { runtime: "v8" });
     });
 
-    it("keeps a spawned target suspended with `suspended`, and resumes it after the run if no test did", async () => {
-      const { runner, device } = setup({ wasSpawned: true, options: { suspended: true } });
+    it("keeps a spawned target paused with `pause`, and resumes it after the run if no test did", async () => {
+      const { runner, device } = setup({ wasSpawned: true, options: { pause: true } });
       await runner.initialize();
       expect(device.resume).not.toHaveBeenCalled();
       await runner.runTests();
@@ -366,8 +372,8 @@ describe("TestRunner", () => {
   });
 
   describe("fridaTest.resume()", () => {
-    it("resumes a suspended spawned target once and acknowledges every request", async () => {
-      const { runner, device, script, send } = setup({ wasSpawned: true, options: { suspended: true } });
+    it("resumes a paused spawned target once and acknowledges every request", async () => {
+      const { runner, device, script, send } = setup({ wasSpawned: true, options: { pause: true } });
       await runner.initialize();
       send({ type: "resume-request" });
       send({ type: "resume-request" });
@@ -389,7 +395,7 @@ describe("TestRunner", () => {
     });
 
     it("still acknowledges when resuming fails", async () => {
-      const { runner, device, script, send } = setup({ wasSpawned: true, options: { suspended: true } });
+      const { runner, device, script, send } = setup({ wasSpawned: true, options: { pause: true } });
       await runner.initialize();
       device.resume.mockRejectedValueOnce(new Error("nope"));
       send({ type: "resume-request" });

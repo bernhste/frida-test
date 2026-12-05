@@ -1,5 +1,5 @@
 // runner.ts
-import type { Crash, Device, Message, Script, ScriptRuntime, Session, SessionDetachReason } from "frida";
+import type { Crash, Device, Message, Script, ScriptRuntime, Session, SessionDetachReason, SessionOptions } from "frida";
 import { logger } from "./logger.js";
 import type { HostMessage, RunAbort, RunOptions, RunSummary, TestSuiteResult } from "./protocol.js";
 import { isAgentMessage } from "./protocol.js";
@@ -13,10 +13,12 @@ export interface TestRunnerOptions {
   /** GumJS runtime to load the agent into; Frida's default (QuickJS) when unset. */
   runtime?: AgentRuntime;
   /**
-   * Keep a spawned target suspended after the agent loads, until a test calls `fridaTest.resume()`; it is resumed
-   * once the run ends if no test did. Has no effect on an attached target.
+   * `--pause`: keep a spawned target paused after the agent loads, until a test calls `fridaTest.resume()`; it is
+   * resumed once the run ends if no test did. Has no effect on an attached target.
    */
-  suspended?: boolean;
+  pause?: boolean;
+  /** Options to attach with (`--realm`, `--exceptor`, `--disable-exit-monitor`, ...); Frida's defaults when unset. */
+  session?: SessionOptions;
   /** How long past a step's own timeout the host waits for the agent before declaring its thread blocked. */
   watchdogGraceMs?: number;
 }
@@ -129,14 +131,18 @@ export class TestRunner {
 
     this.fatalError = undefined;
     this.lost = false;
-    const session = await this.device.attach(this.target.pid);
+    const sessionOptions = this.options.session;
+    const session =
+      sessionOptions === undefined || Object.keys(sessionOptions).length === 0
+        ? await this.device.attach(this.target.pid)
+        : await this.device.attach(this.target.pid, sessionOptions);
     session.detached.connect((reason, crash) => this.onDetached(reason, crash));
     try {
       const script = await this.createAndLoadScript(session, bundle);
 
       if (!this.target.wasSpawned) {
         this.resumed = true;
-      } else if (!this.options.suspended) {
+      } else if (!this.options.pause) {
         await this.resumeTarget();
       }
 
@@ -217,7 +223,7 @@ export class TestRunner {
       throw this.fatalError;
     }
     if (!this.resumed) {
-      // --suspended and no test resumed the target: let it run now, as it would have without the flag.
+      // --pause and no test resumed the target: let it run now, as it would have without the flag.
       await this.resumeTarget().catch((error: unknown) => logger.warn(`Failed to resume the target: ${(error as Error).message}`));
     }
     return outcome.summary;

@@ -4,11 +4,11 @@
 // - reports the test that was running when the target died as crashed,
 // - marks the tests after either one as not run, in the console and the JSON report, and exits non-zero,
 // - with --isolate, runs each file in its own target so the others still run,
-// - with --suspended, keeps the target suspended until fridaTest.resume().
+// - with --pause, keeps the target paused until fridaTest.resume().
 //
 // Usage: node tests/e2e/aborted-run.mjs <frida-test device options> -f <target>
 //   -U -f com.android.settings   Android device or emulator (npm run test:e2e:android)
-//   -f /bin/cat                  local device
+//   -D local -f /bin/cat         local device
 //
 // Needs the host CLI to be built (npm run build).
 import assert from "node:assert/strict";
@@ -103,9 +103,9 @@ const cases = [
     },
   ],
   [
-    "--suspended keeps the target suspended until fridaTest.resume()",
+    "--pause keeps the target paused until fridaTest.resume()",
     async () => {
-      const { code, report } = await runCli(["--suspended", path.join(fixtures, "suspended")]);
+      const { code, report } = await runCli(["--pause", path.join(fixtures, "suspended")]);
       assert.equal(code, 0, "expected exit code 0");
       assert.equal(findTest(report, "resumes the target")?.status, "passed");
     },
