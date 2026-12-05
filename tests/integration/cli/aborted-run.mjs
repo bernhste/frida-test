@@ -8,7 +8,6 @@
 //
 // Usage: node tests/integration/cli/aborted-run.mjs <frida-test device options> -f <target>
 //   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
-//   -D local -f /bin/cat         local device
 //
 // Needs the host CLI to be built (npm run build).
 import assert from "node:assert/strict";

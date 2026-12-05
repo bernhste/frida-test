@@ -5,7 +5,6 @@
 //
 // Usage: node tests/integration/cli/load-error.mjs <frida-test device and target options>
 //   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
-//   -D local -f /bin/cat         local device; cat waits on the stdin this script keeps open
 //
 // Needs the host CLI to be built (npm run build).
 import assert from "node:assert/strict";
@@ -49,7 +48,7 @@ let cliOutput = "";
 function startCli(args) {
   const child = spawn(process.execPath, [cliPath, ...targetArgs, "-t", "60", ...args], {
     cwd: repoRoot,
-    // stdin stays open so that a local `-f /bin/cat` target keeps running
+    // stdin stays open, so a spawned target that reads it does not see EOF and exit
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, FORCE_COLOR: "0" },
   });

@@ -42,7 +42,7 @@ The split is by what a test needs, not by how much of the tool it covers: **unit
   `npm run build && node ./bin/frida-test-compile.js ./tests/integration/suites -o /tmp/frida-test-agent.js`
 - **Run all Android integration tests** (suites, then CLI checks): `npm run test:integration:android`
 - **Run only the agent suites**: `npm run test:integration:suites:android`
-- **Run only the CLI checks**: `npm run test:integration:cli:android`, or on the local device `npm run build && node ./tests/integration/cli/load-error.mjs -D local -f /bin/cat && node ./tests/integration/cli/aborted-run.mjs -D local -f /bin/cat`
+- **Run only the CLI checks**: `npm run test:integration:cli:android`
 
 ## Coding & Maintenance Conventions
 

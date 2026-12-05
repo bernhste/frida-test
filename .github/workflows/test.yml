@@ -42,12 +42,17 @@ jobs:
     uses: ./.github/workflows/build.yml
 
   test:
-    name: Test host Android
+    name: Test host Android (${{ matrix.runtime }})
     runs-on: ubuntu-24.04
     needs:
       - unit
       - build
     timeout-minutes: 30
+    strategy:
+      # one runtime failing should not cancel the other, their results are what tells the two apart
+      fail-fast: false
+      matrix:
+        runtime: [qjs, v8]
 
     steps:
       - name: Checkout repository
@@ -106,14 +111,14 @@ jobs:
             echo "Installing frida server"
             .github/scripts/android/install-frida-server.sh
 
-            echo "Run tests"
-            .github/scripts/android/run-tests.sh
+            echo "Run tests (${{ matrix.runtime }})"
+            .github/scripts/android/run-tests.sh "${{ matrix.runtime }}"
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-android
+          name: test-results-android-${{ matrix.runtime }}
           path: |
             test-results.json
             logcat-android.txt
