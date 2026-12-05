@@ -6,17 +6,17 @@ function formatDuration(ms: number): string {
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(2)}s`;
 }
 
-function formatCount(passed: number, failed: number, skipped: number, total: number): string {
+function formatCount(passed: number, failed: number, skipped: number, total: number, incomplete: number = 0): string {
   const parts: string[] = [];
   if (passed > 0) parts.push(chalk.green(`${passed} passed`));
-  if (failed > 0) parts.push(chalk.red(`${failed} failed`));
+  if (failed > 0) parts.push(chalk.red(incomplete > 0 ? `${failed} failed (${incomplete} not run)` : `${failed} failed`));
   if (skipped > 0) parts.push(chalk.yellow(`${skipped} skipped`));
   parts.push(`${total} total`);
   return parts.join(", ");
 }
 
 export function printSummary(runSummary: RunSummary): void {
-  const { total, passed, failed, skipped, durationMs, testSuitesResults } = runSummary;
+  const { total, passed, failed, skipped, durationMs, testSuitesResults, incomplete, aborted } = runSummary;
   const suitePassed = testSuitesResults.filter((s) => s.status === "passed").length;
   const suiteFailed = testSuitesResults.filter((s) => s.status === "failed").length;
   const suiteSkipped = testSuitesResults.filter((s) => s.status === "skipped").length;
@@ -36,10 +36,15 @@ export function printSummary(runSummary: RunSummary): void {
     }
   }
 
+  if (aborted) {
+    console.log();
+    console.log(chalk.red.bold(`Run aborted (${aborted.reason}): `) + chalk.red(aborted.message));
+  }
+
   console.log();
   console.log(chalk.bold("Summary"));
   console.log(`  Suites:   ${formatCount(suitePassed, suiteFailed, suiteSkipped, testSuitesResults.length)}`);
-  console.log(`  Tests:    ${formatCount(passed, failed, skipped, total)}`);
+  console.log(`  Tests:    ${formatCount(passed, failed, skipped, total, incomplete)}`);
   console.log(`  Duration: ${formatDuration(durationMs)}`);
   console.log();
 

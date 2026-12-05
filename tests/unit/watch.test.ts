@@ -252,4 +252,37 @@ describe("startWatchLoop", () => {
       jest.dontMock("../../src/host/collector.js");
     }
   });
+
+  it("stops watching once a run leaves the target unusable", async () => {
+    jest.resetModules();
+    const bundleAgent = jest.fn(async () => "BUNDLE2");
+    const collectTestSuitePaths = jest.fn(async (paths: string[]) => [join(paths[0], "a.test.ts")]);
+    jest.doMock("../../src/host/bundler.js", () => ({ bundleAgent }));
+    jest.doMock("../../src/host/collector.js", () => ({ collectTestSuitePaths }));
+    const { startWatchLoop } = require("../../src/host/watch.js") as typeof import("../../src/host/watch.js");
+
+    await writeFile(join(root, "a.test.ts"), "1");
+    const runner = { isInitialized: true, isTargetLost: false, reload: jest.fn(async (_bundle: string) => {}) };
+    const runAndReport = jest.fn(async () => {
+      runner.isTargetLost = true;
+    });
+    const onTargetLost = jest.fn();
+
+    const loop = startWatchLoop({ srcPaths: [root], runner: runner as never, bundleOptions: {}, runAndReport, debounceMs: 20, onTargetLost });
+
+    try {
+      await writeFile(join(root, "a.test.ts"), "2");
+      await waitFor(300);
+      expect(onTargetLost).toHaveBeenCalledTimes(1);
+
+      await writeFile(join(root, "a.test.ts"), "3");
+      await waitFor(300);
+      expect(runAndReport).toHaveBeenCalledTimes(1);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("stopped watching"));
+    } finally {
+      await loop.stop();
+      jest.dontMock("../../src/host/bundler.js");
+      jest.dontMock("../../src/host/collector.js");
+    }
+  });
 });

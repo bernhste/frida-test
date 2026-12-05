@@ -113,6 +113,27 @@ describe("printSummary", () => {
     expect(text).toContain("Suites:   1 passed, 1 skipped, 2 total");
     expect(text).toContain("Tests:    2 passed, 1 skipped, 3 total");
   });
+
+  it("reports an aborted run with its reason and the tests that never ran", () => {
+    printSummary({
+      total: 4,
+      passed: 1,
+      failed: 3,
+      skipped: 0,
+      durationMs: 10,
+      testSuitesResults: [{ name: "a", status: "failed" }],
+      incomplete: 2,
+      aborted: { reason: "crashed", message: "the target detached (process-terminated)" },
+    });
+    const text = strip(out(log));
+    expect(text).toContain("Run aborted (crashed): the target detached (process-terminated)");
+    expect(text).toContain("Tests:    1 passed, 3 failed (2 not run), 4 total");
+  });
+
+  it("prints nothing about an abort for a run that was not aborted", () => {
+    printSummary(base);
+    expect(strip(out(log))).not.toContain("aborted");
+  });
 });
 
 describe("writeRunSummaryJson", () => {

@@ -1,6 +1,11 @@
 import {
   type AgentMessage,
+  type FailureReason,
+  type HostMessage,
+  type PlannedSuite,
+  type RunOptions,
   type RunSummary,
+  type StepKind,
   type TestError,
   type TestResult,
   type TestStatus,
@@ -106,9 +111,50 @@ function serializeError(err: unknown): TestError {
   return { message: String(err) };
 }
 
+class TimeoutError extends Error {}
+
+/** The fields a failed result carries for `err`: the error itself and, for a timeout, its `failureReason`. */
+interface Failure {
+  error: TestError;
+  failureReason?: FailureReason;
+}
+
+function toFailure(err: unknown): Failure {
+  const error = serializeError(err);
+  return err instanceof TimeoutError ? { error, failureReason: "timeout" } : { error };
+}
+
+// Set for the duration of `runTests`, so the steps it runs can report themselves to the host.
+let emitMessage: (message: AgentMessage) => void = () => {};
+let currentSuite: string | undefined;
+let acknowledgeSteps = false;
+
+const STEP_ACK: HostMessage["type"] = "step-ack";
+
+/**
+ * Tells the host a step is about to run, so it can detect an agent whose thread stays blocked past `timeoutMs`, and
+ * blame a crash on the right step. With `acknowledgeSteps` it waits until the host has the message: one sent just
+ * before the target dies would otherwise be lost.
+ */
+async function announceStep(step: StepKind, path: string[], timeoutMs: number): Promise<void> {
+  const message: AgentMessage =
+    currentSuite === undefined
+      ? { type: "step-started", path, step, timeoutMs }
+      : { type: "step-started", suite: currentSuite, path, step, timeoutMs };
+  if (!acknowledgeSteps) {
+    emitMessage(message);
+    return;
+  }
+  const acknowledged = new Promise<void>((resolve) => {
+    recv(STEP_ACK, () => resolve());
+  });
+  emitMessage(message);
+  await acknowledged;
+}
+
 function withTimeout<T>(fn: () => T | Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    const timer = setTimeout(() => reject(new TimeoutError(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
     Promise.resolve()
       .then(fn)
       .then(
@@ -125,28 +171,30 @@ function withTimeout<T>(fn: () => T | Promise<T>, timeoutMs: number, label: stri
 }
 
 // Setup hooks (beforeEach/beforeAll): stop at the first failure since later hooks may depend on earlier ones.
-async function runSetupHooks(hooks: HookFn[]): Promise<TestError | undefined> {
+async function runSetupHooks(hooks: HookFn[], step: StepKind, path: string[]): Promise<Failure | undefined> {
   for (const hook of hooks) {
     try {
+      await announceStep(step, path, DEFAULT_TEST_TIMEOUT_MS);
       await withTimeout(hook, DEFAULT_TEST_TIMEOUT_MS, "Hook");
     } catch (err) {
-      return serializeError(err);
+      return toFailure(err);
     }
   }
   return undefined;
 }
 
 // Teardown hooks (afterEach/afterAll): run every hook regardless of earlier failures, to give cleanup a chance to run.
-async function runTeardownHooks(hooks: HookFn[]): Promise<TestError | undefined> {
-  let firstError: TestError | undefined;
+async function runTeardownHooks(hooks: HookFn[], step: StepKind, path: string[]): Promise<Failure | undefined> {
+  let firstFailure: Failure | undefined;
   for (const hook of hooks) {
     try {
+      await announceStep(step, path, DEFAULT_TEST_TIMEOUT_MS);
       await withTimeout(hook, DEFAULT_TEST_TIMEOUT_MS, "Hook");
     } catch (err) {
-      firstError ??= serializeError(err);
+      firstFailure ??= toFailure(err);
     }
   }
-  return firstError;
+  return firstFailure;
 }
 
 interface Counts {
@@ -251,8 +299,23 @@ function buildSkippedResult(node: TestSuiteNode): { result: TestResult; counts: 
   return { result: { name: node.name, status: "skipped", durationMs: 0, children }, counts };
 }
 
-async function runTestSuiteNode(node: TestSuiteNode, parentHooks: EachHooks, ctx: RunCtx): Promise<{ result: TestResult; counts: Counts }> {
+function failedChildren(node: TestSuiteNode, nodes: TestSuiteNode[]): TestResult[] {
+  return nodes.map((child) => ({
+    name: child.name,
+    status: "failed",
+    durationMs: 0,
+    error: { message: `parent suite "${node.name}" failed before this test could run` },
+  }));
+}
+
+async function runTestSuiteNode(
+  node: TestSuiteNode,
+  parentHooks: EachHooks,
+  ctx: RunCtx,
+  parentPath: string[],
+): Promise<{ result: TestResult; counts: Counts }> {
   const start = Date.now();
+  const path = [...parentPath, node.name];
 
   if (node.kind === "describe") {
     const nodes = node.children ?? [];
@@ -260,12 +323,7 @@ async function runTestSuiteNode(node: TestSuiteNode, parentHooks: EachHooks, ctx
     const error = node.expandError;
 
     if (error) {
-      const children: TestResult[] = nodes.map((child) => ({
-        name: child.name,
-        status: "failed",
-        durationMs: 0,
-        error: { message: `parent suite "${node.name}" failed before this test could run` },
-      }));
+      const children = failedChildren(node, nodes);
       // Count each reported child once; fall back to counting the suite itself
       // only when it has none, so an empty-but-broken suite isn't invisible.
       const failedCount = Math.max(1, children.length);
@@ -289,22 +347,17 @@ async function runTestSuiteNode(node: TestSuiteNode, parentHooks: EachHooks, ctx
       afterEach: [...hooks.afterEach, ...parentHooks.afterEach],
     };
 
-    const beforeAllError = await runSetupHooks(hooks.beforeAll);
-    if (beforeAllError) {
-      const children: TestResult[] = nodes.map((child) => ({
-        name: child.name,
-        status: "failed",
-        durationMs: 0,
-        error: { message: `parent suite "${node.name}" failed before this test could run` },
-      }));
-      await runTeardownHooks(hooks.afterAll);
+    const beforeAllFailure = await runSetupHooks(hooks.beforeAll, "beforeAll", path);
+    if (beforeAllFailure) {
+      const children = failedChildren(node, nodes);
+      await runTeardownHooks(hooks.afterAll, "afterAll", path);
       const failedCount = Math.max(1, children.length);
       const counts: Counts = { total: failedCount, passed: 0, failed: failedCount, skipped: 0 };
       const result: TestResult = {
         name: node.name,
         status: "failed",
         durationMs: Date.now() - start,
-        error: beforeAllError,
+        ...beforeAllFailure,
         children,
       };
       return { result, counts };
@@ -313,14 +366,14 @@ async function runTestSuiteNode(node: TestSuiteNode, parentHooks: EachHooks, ctx
     const children: TestResult[] = [];
     let counts = ZERO_COUNTS;
     for (const child of nodes) {
-      const childRun = await runTestSuiteNode(child, combinedHooks, childRunCtx(node, ctx));
+      const childRun = await runTestSuiteNode(child, combinedHooks, childRunCtx(node, ctx), path);
       children.push(childRun.result);
       counts = addCounts(counts, childRun.counts);
     }
 
-    const afterAllError = await runTeardownHooks(hooks.afterAll);
-    if (afterAllError) {
-      children.push({ name: "afterAll hook", status: "failed", durationMs: 0, error: afterAllError });
+    const afterAllFailure = await runTeardownHooks(hooks.afterAll, "afterAll", path);
+    if (afterAllFailure) {
+      children.push({ name: "afterAll hook", status: "failed", durationMs: 0, ...afterAllFailure });
       counts = addCounts(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
     }
 
@@ -334,33 +387,62 @@ async function runTestSuiteNode(node: TestSuiteNode, parentHooks: EachHooks, ctx
     return buildSkippedResult(node);
   }
 
-  const beforeEachError = await runSetupHooks(parentHooks.beforeEach);
+  const beforeEachFailure = await runSetupHooks(parentHooks.beforeEach, "beforeEach", path);
   let result: TestResult;
   let counts: Counts;
-  if (beforeEachError) {
-    result = { name: node.name, status: "failed", durationMs: 0, error: beforeEachError };
+  if (beforeEachFailure) {
+    result = { name: node.name, status: "failed", durationMs: 0, ...beforeEachFailure };
     counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
   } else {
+    const timeoutMs = node.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
     try {
-      await withTimeout(node.fn, node.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS, `Test "${node.name}"`);
+      await announceStep("test", path, timeoutMs);
+      await withTimeout(node.fn, timeoutMs, `Test "${node.name}"`);
       result = { name: node.name, status: "passed", durationMs: 0 };
       counts = { total: 1, passed: 1, failed: 0, skipped: 0 };
     } catch (err) {
-      result = { name: node.name, status: "failed", durationMs: 0, error: serializeError(err) };
+      result = { name: node.name, status: "failed", durationMs: 0, ...toFailure(err) };
       counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
     }
   }
 
-  const afterEachError = await runTeardownHooks(parentHooks.afterEach);
-  if (afterEachError && result.status === "passed") {
-    result = { ...result, status: "failed", error: afterEachError };
+  const afterEachFailure = await runTeardownHooks(parentHooks.afterEach, "afterEach", path);
+  if (afterEachFailure && result.status === "passed") {
+    result = { ...result, status: "failed", ...afterEachFailure };
     counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
   }
 
-  return { result: { ...result, durationMs: Date.now() - start }, counts };
+  result = { ...result, durationMs: Date.now() - start };
+  if (currentSuite !== undefined) {
+    emitMessage({ type: "test-finished", suite: currentSuite, path, result });
+  }
+  return { result, counts };
 }
 
-export async function runTests(nodes: TestSuiteNode[], emit: (message: AgentMessage) => void, verbose: boolean = false): Promise<RunSummary> {
+function countTests(node: TestSuiteNode): number {
+  if (node.kind === "it") return 1;
+  return (node.children ?? []).reduce((sum, child) => sum + countTests(child), 0);
+}
+
+export async function runTests(
+  nodes: TestSuiteNode[],
+  emit: (message: AgentMessage) => void,
+  verbose: boolean = false,
+  options: RunOptions = {},
+): Promise<RunSummary> {
+  emitMessage = emit;
+  currentSuite = undefined;
+  acknowledgeSteps = options.acknowledgeSteps === true;
+  try {
+    return await runAll(nodes, emit, verbose);
+  } finally {
+    emitMessage = () => {};
+    currentSuite = undefined;
+    acknowledgeSteps = false;
+  }
+}
+
+async function runAll(nodes: TestSuiteNode[], emit: (message: AgentMessage) => void, verbose: boolean): Promise<RunSummary> {
   const start = Date.now();
   void verbose; // reserved for host-side lifecycle/progress logging; error details always include stacks now.
 
@@ -370,16 +452,19 @@ export async function runTests(nodes: TestSuiteNode[], emit: (message: AgentMess
   const anyOnly = nodes.map((node) => computeSubtreeHasOnly(node)).some(Boolean);
   const rootCtx: RunCtx = { anyOnly, ancestorSkipped: false, ancestorOnly: false };
 
-  const beforeAllError = await runSetupHooks(rootHooks.beforeAll);
-  if (beforeAllError) {
+  const plan: PlannedSuite[] = nodes.map((node) => ({ name: node.name, tests: countTests(node) }));
+  emit({ type: "run-started", suites: plan });
+
+  const beforeAllFailure = await runSetupHooks(rootHooks.beforeAll, "beforeAll", []);
+  if (beforeAllFailure) {
     const testSuitesResults: TestSuiteResult[] = nodes.map((node) => {
       emit({ type: "test-suite-started", name: node.name });
-      const testResult: TestResult = { name: node.name, status: "failed", durationMs: 0, error: beforeAllError };
+      const testResult: TestResult = { name: node.name, status: "failed", durationMs: 0, ...beforeAllFailure };
       const suiteResult: TestSuiteResult = { name: node.name, testResult, status: "failed" };
       emit({ type: "test-suite-finished", name: node.name, result: suiteResult });
       return suiteResult;
     });
-    await runTeardownHooks(rootHooks.afterAll);
+    await runTeardownHooks(rootHooks.afterAll, "afterAll", []);
     return { total: nodes.length, passed: 0, failed: nodes.length, skipped: 0, durationMs: Date.now() - start, testSuitesResults };
   }
 
@@ -390,8 +475,9 @@ export async function runTests(nodes: TestSuiteNode[], emit: (message: AgentMess
 
   for (const node of nodes) {
     emit({ type: "test-suite-started", name: node.name });
+    currentSuite = node.name;
     try {
-      const { result: testResult, counts: nodeCounts } = await runTestSuiteNode(node, parentHooks, rootCtx);
+      const { result: testResult, counts: nodeCounts } = await runTestSuiteNode(node, parentHooks, rootCtx, []);
       const suiteResult: TestSuiteResult = { name: node.name, testResult, status: testResult.status };
       emit({ type: "test-suite-finished", name: node.name, result: suiteResult });
       testSuitesResults.push(suiteResult);
@@ -406,15 +492,17 @@ export async function runTests(nodes: TestSuiteNode[], emit: (message: AgentMess
       emit({ type: "test-suite-finished", name: node.name, result: suiteResult });
       testSuitesResults.push(suiteResult);
       counts = addCounts(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
+    } finally {
+      currentSuite = undefined;
     }
   }
 
-  const afterAllError = await runTeardownHooks(rootHooks.afterAll);
-  if (afterAllError) {
+  const afterAllFailure = await runTeardownHooks(rootHooks.afterAll, "afterAll", []);
+  if (afterAllFailure) {
     testSuitesResults.push({
       name: "afterAll hook",
       status: "failed",
-      testResult: { name: "afterAll hook", status: "failed", durationMs: 0, error: afterAllError },
+      testResult: { name: "afterAll hook", status: "failed", durationMs: 0, ...afterAllFailure },
     });
     counts = addCounts(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
   }

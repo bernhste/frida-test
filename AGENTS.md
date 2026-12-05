@@ -28,7 +28,7 @@ The codebase is split into two distinct runtimes with strict boundaries:
 | --- | --- | --- | --- |
 | **Host unit tests** | `tests/unit/*.test.ts` | Jest on Node.js (`npm run test:unit`) | Explicitly `import { describe, it, expect, jest, ... } from "@jest/globals";` |
 | **Target integration tests** | `tests/integration/*.test.ts` | `frida-test` inside a target process | Start with `/// <reference types="../../src/agent-runtime/globals.d.ts" />`, end with `export {};`, and use `frida-test` globals (`describe`, `it`/`test`, `expect`, `before*`/`after*`, `fn`, `spyOn`, `fridaTest`). **Never** import `@jest/globals`. |
-| **CLI end-to-end checks** | `tests/e2e/*.mjs` (+ `tests/e2e/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target (`npm run test:e2e:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle (e.g. throw at load time), so keep them out of `tests/integration/`. |
+| **CLI end-to-end checks** | `tests/e2e/*.mjs` (+ `tests/e2e/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target (`npm run test:e2e:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle or a run (e.g. throw at load time, block the agent thread, kill the target), so keep them out of `tests/integration/`. |
 
 ## Key Commands
 
@@ -39,7 +39,7 @@ The codebase is split into two distinct runtimes with strict boundaries:
 - **Dry-run compile & typecheck `src/agent-runtime/` + integration suites (no device needed)**:
   `npm run build && node ./bin/frida-test-compile.js ./tests/integration -o /tmp/frida-test-agent.js`
 - **Run Android integration tests**: `npm run test:integration:android`
-- **Run CLI end-to-end checks**: `npm run test:e2e:android`, or on the local device `npm run build && node ./tests/e2e/load-error.mjs -f /bin/cat`
+- **Run CLI end-to-end checks**: `npm run test:e2e:android`, or on the local device `npm run build && node ./tests/e2e/load-error.mjs -f /bin/cat && node ./tests/e2e/aborted-run.mjs -f /bin/cat`
 
 ## Coding & Maintenance Conventions
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { Device } from "frida";
 import type { RunSummary } from "../../src/host/protocol.js";
-import { TestRunner } from "../../src/host/runner.js";
+import { TestRunner, type TestRunnerOptions } from "../../src/host/runner.js";
 
 type Handler = (...args: any[]) => void;
 
@@ -27,24 +27,51 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
   throw new Error("expected the promise to reject");
 }
 
-function setup(opts: { wasSpawned?: boolean } = {}) {
+function setup(opts: { wasSpawned?: boolean; options?: TestRunnerOptions } = {}) {
   const message = signal();
   const destroyed = signal();
+  const detached = signal();
   const script = {
     message,
     destroyed,
     load: jest.fn(async () => {}),
     unload: jest.fn(async () => {}),
-    exports: { runTests: jest.fn(async (_v: boolean) => summary) },
+    post: jest.fn((_message: unknown) => {}),
+    exports: { runTests: jest.fn(async (_v: boolean, _o?: unknown): Promise<RunSummary> => summary) },
   };
   const session = {
-    createScript: jest.fn(async (_src: string) => script),
+    detached,
+    createScript: jest.fn(async (_src: string, _options?: unknown) => script),
     detach: jest.fn(async () => {}),
   };
-  const device = { attach: jest.fn(async (_pid: number) => session), resume: jest.fn(async (_pid: number) => {}) };
-  const runner = new TestRunner(device as unknown as Device, { pid: 42, wasSpawned: opts.wasSpawned ?? false }, "BUNDLE", true);
-  return { runner, device, session, script, message, destroyed };
+  const device = {
+    attach: jest.fn(async (_pid: number) => session),
+    resume: jest.fn(async (_pid: number) => {}),
+    kill: jest.fn(async (_pid: number) => {}),
+  };
+  const runner = new TestRunner(device as unknown as Device, { pid: 42, wasSpawned: opts.wasSpawned ?? false }, "BUNDLE", true, opts.options);
+  /** Sends `payload` from the agent, as `send(payload)` would. */
+  const send = (payload: unknown) => message.emit({ type: "send", payload }, null);
+  return { runner, device, session, script, message, destroyed, detached, send };
 }
+
+/** Makes the agent's `runTests` RPC hang, the way it does while tests run, until the returned function settles it. */
+function hangRunTests(script: ReturnType<typeof setup>["script"]): { reject: (error: Error) => void } {
+  let reject!: (error: Error) => void;
+  script.exports.runTests.mockImplementationOnce(
+    () =>
+      new Promise<RunSummary>((_resolve, rej) => {
+        reject = rej;
+      }),
+  );
+  return { reject: (error) => reject(error) };
+}
+
+const suiteFinished = (name: string, status: "passed" | "failed" = "passed") => ({
+  type: "test-suite-finished",
+  name,
+  result: { name, status, testResult: { name, status, durationMs: 1, children: [{ name: "t", status, durationMs: 1 }] } },
+});
 
 let log: jest.SpiedFunction<typeof console.log>;
 beforeEach(() => {
@@ -92,7 +119,7 @@ describe("TestRunner", () => {
     const { runner, script } = setup();
     await runner.initialize();
     expect(await runner.runTests()).toBe(summary);
-    expect(script.exports.runTests).toHaveBeenCalledWith(true);
+    expect(script.exports.runTests).toHaveBeenCalledWith(true, { acknowledgeSteps: true });
   });
 
   it("collects suite results from agent messages and prints them", async () => {
@@ -306,6 +333,236 @@ describe("TestRunner", () => {
       await expect(runner.reload("BUNDLE2")).resolves.toBeUndefined();
       expect(console.error).toHaveBeenCalled();
       expect(session.createScript).toHaveBeenNthCalledWith(2, "BUNDLE2");
+    });
+  });
+
+  describe("options", () => {
+    it("loads the agent into the requested runtime", async () => {
+      const { runner, session } = setup({ options: { runtime: "v8" } });
+      await runner.initialize();
+      expect(session.createScript).toHaveBeenCalledWith("BUNDLE", { runtime: "v8" });
+    });
+
+    it("keeps a spawned target suspended with `suspended`, and resumes it after the run if no test did", async () => {
+      const { runner, device } = setup({ wasSpawned: true, options: { suspended: true } });
+      await runner.initialize();
+      expect(device.resume).not.toHaveBeenCalled();
+      await runner.runTests();
+      expect(device.resume).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("acknowledges every announced step, so the agent knows the host has it before running the step", async () => {
+    const { runner, script, send } = setup();
+    await runner.initialize();
+    send({ type: "step-started", suite: "s", path: ["s", "t"], step: "test", timeoutMs: 5 });
+    expect(script.post).not.toHaveBeenCalled(); // outside a run there is no step to acknowledge
+    hangRunTests(script);
+    void runner.runTests();
+    send({ type: "step-started", suite: "s", path: ["s", "t"], step: "beforeEach", timeoutMs: 5 });
+    send({ type: "step-started", suite: "s", path: ["s", "t"], step: "test", timeoutMs: 5 });
+    expect(script.post.mock.calls).toEqual([[{ type: "step-ack" }], [{ type: "step-ack" }]]);
+    await runner.dispose();
+  });
+
+  describe("fridaTest.resume()", () => {
+    it("resumes a suspended spawned target once and acknowledges every request", async () => {
+      const { runner, device, script, send } = setup({ wasSpawned: true, options: { suspended: true } });
+      await runner.initialize();
+      send({ type: "resume-request" });
+      send({ type: "resume-request" });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(device.resume).toHaveBeenCalledTimes(1);
+      expect(script.post).toHaveBeenCalledTimes(2);
+      expect(script.post).toHaveBeenCalledWith({ type: "resume-ack" });
+      await runner.runTests();
+      expect(device.resume).toHaveBeenCalledTimes(1);
+    });
+
+    it("acknowledges without resuming when the target is already running", async () => {
+      const { runner, device, script, send } = setup({ wasSpawned: false });
+      await runner.initialize();
+      send({ type: "resume-request" });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(device.resume).not.toHaveBeenCalled();
+      expect(script.post).toHaveBeenCalledWith({ type: "resume-ack" });
+    });
+
+    it("still acknowledges when resuming fails", async () => {
+      const { runner, device, script, send } = setup({ wasSpawned: true, options: { suspended: true } });
+      await runner.initialize();
+      device.resume.mockRejectedValueOnce(new Error("nope"));
+      send({ type: "resume-request" });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(script.post).toHaveBeenCalledWith({ type: "resume-ack" });
+    });
+  });
+
+  describe("an aborted run", () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("reports a test whose agent thread stays blocked past its timeout, and the rest as not run", async () => {
+      jest.useFakeTimers();
+      const { runner, script, session, send } = setup({ options: { watchdogGraceMs: 100 } });
+      await runner.initialize();
+      hangRunTests(script);
+      const run = runner.runTests();
+      send({
+        type: "run-started",
+        suites: [
+          { name: "a", tests: 1 },
+          { name: "b", tests: 3 },
+          { name: "c", tests: 2 },
+        ],
+      });
+      send({ type: "test-suite-started", name: "a" });
+      send(suiteFinished("a"));
+      send({ type: "test-suite-started", name: "b" });
+      send({ type: "step-started", suite: "b", path: ["b", "d", "ok"], step: "test", timeoutMs: 50 });
+      send({ type: "test-finished", suite: "b", path: ["b", "d", "ok"], result: { name: "ok", status: "passed", durationMs: 1 } });
+      send({ type: "step-started", suite: "b", path: ["b", "d", "loops"], step: "test", timeoutMs: 50 });
+
+      await jest.advanceTimersByTimeAsync(149);
+      expect(session.detach).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      const result = await run;
+
+      expect(result).toMatchObject({ total: 6, passed: 2, failed: 4, skipped: 0, incomplete: 3, aborted: { reason: "timeout" } });
+      const [, b, c] = result.testSuitesResults;
+      expect(b.testResult?.children?.[0]).toMatchObject({
+        name: "d",
+        status: "failed",
+        children: [
+          { name: "ok", status: "passed" },
+          { name: "loops", status: "failed", failureReason: "timeout" },
+        ],
+      });
+      expect(b.testResult?.children?.[1]).toMatchObject({ name: "1 test(s) not run", failureReason: "incomplete" });
+      expect(c.testResult).toMatchObject({ status: "failed", failureReason: "incomplete" });
+      expect(session.detach).toHaveBeenCalled();
+      expect(runner.isInitialized).toBe(false);
+      expect(runner.isTargetLost).toBe(true);
+      expect(runner.hasAbandonedSession).toBe(false);
+      expect(runner.suiteResults.map((suite) => suite.name)).toEqual(["a", "b", "c"]);
+    });
+
+    it("kills a spawned target whose agent thread is blocked", async () => {
+      jest.useFakeTimers();
+      const { runner, script, device, send } = setup({ wasSpawned: true, options: { watchdogGraceMs: 10 } });
+      await runner.initialize();
+      hangRunTests(script);
+      const run = runner.runTests();
+      send({ type: "step-started", path: [], step: "beforeAll", timeoutMs: 10 });
+      await jest.advanceTimersByTimeAsync(20);
+      await expect(run).resolves.toMatchObject({ aborted: { reason: "timeout" } });
+      expect(device.kill).toHaveBeenCalledWith(42);
+    });
+
+    it("gives up on detaching from an attached target whose agent thread is blocked, and flags the session", async () => {
+      jest.useFakeTimers();
+      const { runner, script, session, device, send } = setup({ options: { watchdogGraceMs: 10 } });
+      await runner.initialize();
+      session.detach.mockImplementationOnce(() => new Promise<void>(() => {}));
+      hangRunTests(script);
+      const run = runner.runTests();
+      send({ type: "step-started", path: [], step: "beforeAll", timeoutMs: 10 });
+      await jest.advanceTimersByTimeAsync(20 + 5000);
+      await expect(run).resolves.toMatchObject({ aborted: { reason: "timeout" } });
+      expect(device.kill).not.toHaveBeenCalled();
+      expect(runner.hasAbandonedSession).toBe(true);
+    });
+
+    it("re-arms the watchdog for each step, so a slow run of quick steps is not aborted", async () => {
+      jest.useFakeTimers();
+      const { runner, script, send } = setup({ options: { watchdogGraceMs: 100 } });
+      await runner.initialize();
+      let finish!: (s: RunSummary) => void;
+      script.exports.runTests.mockImplementationOnce(() => new Promise<RunSummary>((resolve) => (finish = resolve)));
+      const run = runner.runTests();
+      send({ type: "run-started", suites: [{ name: "a", tests: 3 }] });
+      send({ type: "test-suite-started", name: "a" });
+      for (const name of ["t1", "t2", "t3"]) {
+        send({ type: "step-started", suite: "a", path: ["a", name], step: "test", timeoutMs: 50 });
+        await jest.advanceTimersByTimeAsync(140);
+        send({ type: "test-finished", suite: "a", path: ["a", name], result: { name, status: "passed", durationMs: 140 } });
+        await jest.advanceTimersByTimeAsync(1000);
+      }
+      finish(summary);
+      await expect(run).resolves.toBe(summary);
+    });
+
+    it("keeps watching a step across a resume request from inside it", async () => {
+      jest.useFakeTimers();
+      const { runner, script, send } = setup({ options: { watchdogGraceMs: 100 } });
+      await runner.initialize();
+      hangRunTests(script);
+      const run = runner.runTests();
+      send({ type: "run-started", suites: [{ name: "a", tests: 1 }] });
+      send({ type: "test-suite-started", name: "a" });
+      send({ type: "step-started", suite: "a", path: ["a", "t"], step: "test", timeoutMs: 50 });
+      send({ type: "resume-request" });
+      await jest.advanceTimersByTimeAsync(150);
+      await expect(run).resolves.toMatchObject({ aborted: { reason: "timeout" } });
+    });
+
+    it("reports the running test as crashed when the target detaches, with the crash summary", async () => {
+      const { runner, script, session, detached, send } = setup();
+      await runner.initialize();
+      hangRunTests(script);
+      const run = runner.runTests();
+      send({ type: "run-started", suites: [{ name: "a", tests: 2 }] });
+      send({ type: "test-suite-started", name: "a" });
+      send({ type: "step-started", suite: "a", path: ["a", "boom"], step: "test", timeoutMs: 5000 });
+      detached.emit("process-terminated", { summary: "SIGSEGV at 0x0", report: "full report" });
+
+      const result = await run;
+      expect(result).toMatchObject({ total: 2, failed: 2, incomplete: 1, aborted: { reason: "crashed" } });
+      expect(result.aborted?.message).toContain("SIGSEGV at 0x0");
+      expect(result.testSuitesResults[0].testResult?.children?.[0]).toMatchObject({ name: "boom", failureReason: "crashed" });
+      expect(session.detach).not.toHaveBeenCalled();
+      expect(runner.isTargetLost).toBe(true);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("full report"));
+    });
+
+    it("reports a crash when the script is destroyed and the RPC fails before the session reports the detach", async () => {
+      const { runner, script, destroyed, detached, send } = setup();
+      await runner.initialize();
+      const rpc = hangRunTests(script);
+      const run = runner.runTests();
+      send({ type: "run-started", suites: [{ name: "a", tests: 1 }] });
+      send({ type: "test-suite-started", name: "a" });
+      send({ type: "step-started", suite: "a", path: ["a", "t"], step: "beforeEach", timeoutMs: 5000 });
+      destroyed.emit();
+      rpc.reject(new Error("script has been destroyed"));
+      await new Promise((resolve) => setImmediate(resolve));
+      detached.emit("process-terminated", null);
+
+      const result = await run;
+      expect(result.aborted).toEqual({ reason: "crashed", message: "the target detached (process-terminated)" });
+      expect(result.testSuitesResults[0].testResult?.children?.[0].error?.message).toContain("beforeEach hook");
+    });
+
+    it("reports a crash without a reason when the session never reports the detach", async () => {
+      jest.useFakeTimers();
+      const { runner, script, destroyed, send } = setup();
+      await runner.initialize();
+      const rpc = hangRunTests(script);
+      const run = runner.runTests();
+      send({ type: "run-started", suites: [{ name: "a", tests: 1 }] });
+      destroyed.emit();
+      rpc.reject(new Error("script has been destroyed"));
+      await jest.advanceTimersByTimeAsync(1000);
+      await expect(run).resolves.toMatchObject({ aborted: { reason: "crashed" }, incomplete: 1 });
+    });
+
+    it("ignores our own detach and a detach outside of a run", async () => {
+      const { runner, detached } = setup();
+      await runner.initialize();
+      detached.emit("process-terminated", null);
+      await expect(runner.runTests()).resolves.toBe(summary);
+      detached.emit("application-requested", null);
     });
   });
 });

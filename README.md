@@ -69,6 +69,14 @@ it('finishes a slow native call', async () => {
 }, 15_000); // 15s timeout for this test only
 ```
 
+That timeout is enforced inside the target, so it can only fire while the agent's JavaScript thread is free. A test that blocks the thread (a synchronous endless loop, a native call that never returns) is caught by the host instead: if the agent sends nothing for 5 seconds past a step's timeout, `frida-test` reports that test (or hook) as failed with `failureReason: "timeout"`, reports every test after it as not run (`failureReason: "incomplete"`), and ends the run. Because a blocked thread also blocks any agent loaded later, the target is of no further use: a spawned target is killed, and `frida-test` detaches from an attached one.
+
+### Crashes
+
+If the target dies or detaches while a test runs, `frida-test` reports that test (or hook) as failed with `failureReason: "crashed"` and the reason (and Frida's crash summary, when there is one), reports every test after it as not run, and ends the run with the summary of what did run. Before each test and hook, the agent waits for the host to acknowledge that it is starting, so the blame lands on the step that was actually running even when messages still in flight are lost with the process.
+
+To keep one crashing or blocking file from taking the others with it, run with [`--isolate`](#isolating-test-files).
+
 ## Matchers
 
 `expect(actualValue)` returns a `Matchers` object which we can use to test for the expected value. Use the following functions to do that:
@@ -160,6 +168,22 @@ describe('Logger', () => {
 });
 ```
 
+### Resuming a Suspended Target
+
+`fridaTest.resume()` resumes a target that `frida-test --suspended` spawned and kept suspended, and resolves once it runs. It lets a test install hooks before any of the app's code runs, then start the app and check what the hooks saw:
+
+```typescript
+it('sees the first call to open()', async () => {
+  const calls = fridaTest.fn();
+  Interceptor.attach(Module.getGlobalExportByName('open'), { onEnter: (args) => calls(args[0].readUtf8String()) });
+  await fridaTest.resume();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(calls).toHaveBeenCalled();
+});
+```
+
+When the target is already running (attached, spawned without `--suspended`, or resumed by an earlier test), `fridaTest.resume()` resolves right away. Without `--suspended`, nothing changes: the target is resumed as soon as the agent has loaded. The promise only resolves when `frida-test` runs the agent; an agent built with `frida-test-compile` and loaded by another host waits forever for the host's answer.
+
 ### Setup and Teardown
 
 Use `beforeEach()` / `afterEach()` and `beforeAll()` / `afterAll()` to run code before or after tests. They can be declared at the top level of a file or inside a `describe()` block:
@@ -223,6 +247,9 @@ frida-test [options] <dir...>
 | `-o, --out <path>` | Path of the output file for JSON reporter (default: disabled) |
 | `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables) |
 | `-d, --delay <s>` | Start running the test suites after this many seconds (default: `0`) |
+| `--runtime <qjs\|v8>` | GumJS runtime to run the tests in (default: Frida's default, QuickJS) |
+| `--isolate` | Run each test file in a freshly spawned target, killed afterwards (requires `-f`; see [Isolating Test Files](#isolating-test-files)) |
+| `--suspended` | Keep the spawned target suspended until a test calls [`fridaTest.resume()`](#resuming-a-suspended-target); resumed after the run if no test did (requires `-f`) |
 | `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
 | `--no-cache` | Skip the agent bundle cache and always recompile |
 | `-w, --watch` | Re-run on changes to `<dir...>`, reusing the spawned/attached target (see [Watch Mode](#watch-mode)) |
@@ -233,6 +260,20 @@ frida-test [options] <dir...>
 
 With `-w`/`--watch`, after the first run `frida-test` keeps the target process attached and watches `<dir...>` for changes. On a change it re-collects the test suites (so added/removed files are picked up), rebundles (reusing the [bundle cache](#agent-bundle-caching) for anything unchanged), and reloads the bundle into the *same* attached process - no re-spawn, no re-attach, no `-d` delay - before re-running and printing a fresh summary. Changes that arrive while a run is already in progress are coalesced into a single follow-up run rather than queued one-by-one. If a suite throws while the bundle loads (for example by touching `ObjC.classes` at the top level on Android), the error and its stack are printed and watching continues, including when this happens on the first run; the next save re-runs. Press Ctrl+C to stop.
 
+If a run [crashes](#crashes) the target or [blocks the agent's thread](#timeouts), the target can't run another agent, so watch mode stops with an error; restart `frida-test` to continue. `--watch` can't be combined with `--isolate`.
+
+### Isolating Test Files
+
+By default every test file runs in one agent inside one target process, so state left behind by one file (hooks, patched memory, app state) is visible to the next, and a file that throws while loading, crashes the target, or blocks the agent's thread stops all of them. With `--isolate`, `frida-test` bundles each test file on its own and runs it in a target spawned for it (`-f`), which it kills once the file has run. A file that fails to load is reported as a failed suite named after the file, and the other files still run. The summary, JSON report and exit code cover all files together. Spawning a process per file makes the run slower.
+
+### Choosing the JavaScript Runtime
+
+`--runtime qjs` or `--runtime v8` loads the agent into that GumJS runtime, to test code whose behaviour differs between them (performance, `Error.stack` format, language features). Without it, Frida picks its default runtime (QuickJS).
+
+### JSON Report
+
+`-o <path>` writes the run's summary as JSON: counts (`total`, `passed`, `failed`, `skipped`), `durationMs`, and a result tree per suite in `testSuitesResults` (each node with `name`, `status` of `passed`, `failed` or `skipped`, `durationMs`, and `error` and `children` where they apply). A failed node may also carry `failureReason`: `timeout`, `crashed`, or `incomplete` for a test that never ran because the run was aborted. A run that was cut short by a crash or a blocked agent also has `aborted` (`{ reason, message }`) and `incomplete` (the number of tests that never ran, already included in `failed`).
+
 ### Agent Bundle Caching
 
 Bundling (`frida-compile` plus typechecking) is skipped when nothing relevant has changed: `frida-test` hashes the agent runtime, your `tsconfig.json`, and the content of every collected `*.test.ts` file, and reuses the matching bundle from `.frida-test-cache/bundles/` if one exists. Changing a shared helper that a test file imports - without touching the test file itself - isn't tracked by this cache; pass `--no-cache` to force a recompile, or `-k`/`--keep` (which always recompiles so there's a fresh workdir to inspect).
@@ -242,7 +283,7 @@ Bundling (`frida-compile` plus typechecking) is skipped when nothing relevant ha
 | Code | Meaning |
 | --- | --- |
 | `0` | Every test passed (also when there are 0 tests) |
-| `1` | At least one test failed, or the run itself failed (bad arguments, the target couldn't be attached, the script was destroyed unexpectedly, the `-t` timeout was hit) |
+| `1` | At least one test failed (including a test that timed out, crashed the target or never ran because the run was aborted), or the run itself failed (bad arguments, the target couldn't be attached, the script was destroyed unexpectedly, the `-t` timeout was hit) |
 
 `frida-test` uses the same exit code for both a failing run and a failed run, so a CI job only needs to check whether the command exited non-zero.
 
@@ -257,6 +298,12 @@ frida-test -U -p 4926 ./tests/android
 
 # Attach to a running iOS app by identifier
 frida-test -U -N org.owasp.mastestapp.MASTestApp-iOS ./tests/ios ./tests/shared
+
+# Run each test file in its own freshly spawned app, in the V8 runtime
+frida-test -U -f org.owasp.mastestapp --isolate --runtime v8 ./tests/android
+
+# Hook before the app runs: the app stays suspended until a test calls fridaTest.resume()
+frida-test -U -f org.owasp.mastestapp --suspended ./tests/startup
 
 # Connect to a remote frida-server on HOST with authentication
 frida-test -H 192.168.1.10:27042 --token secret -p 4926 ./tests/shared

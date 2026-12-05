@@ -2,7 +2,16 @@ import { describe, expect, it } from "@jest/globals";
 import { isAgentMessage } from "../../src/host/protocol.js";
 
 describe("isAgentMessage", () => {
-  it.each(["agent-ready", "test-suite-started", "test-suite-finished", "run-finished"])("accepts type %s", (type) => {
+  it.each([
+    "agent-ready",
+    "run-started",
+    "test-suite-started",
+    "step-started",
+    "test-finished",
+    "test-suite-finished",
+    "resume-request",
+    "run-finished",
+  ])("accepts type %s", (type) => {
     expect(isAgentMessage({ type })).toBe(true);
   });
 

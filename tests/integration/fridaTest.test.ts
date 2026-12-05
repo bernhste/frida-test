@@ -21,6 +21,11 @@ describe("fridaTest", () => {
     viaBareGlobal(1);
     expect(viaNamespace.mock.calls).toEqual(viaBareGlobal.mock.calls);
   });
+
+  it("should resolve fridaTest.resume() once the host has acknowledged it, also when the target already runs", async () => {
+    await fridaTest.resume();
+    await Promise.all([fridaTest.resume(), fridaTest.resume()]);
+  });
 });
 
 export {};

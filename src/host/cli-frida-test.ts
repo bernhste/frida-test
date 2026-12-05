@@ -1,15 +1,20 @@
 import chalk from "chalk";
+import type { Device } from "frida";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { bundleAgent } from "./bundler.js";
+import { bundleAgent, type BundleAgentOptions } from "./bundler.js";
 import { collectTestSuitePaths } from "./collector.js";
 import { resolveDevice, type DeviceSelector } from "./device.js";
 import { exitCodeFor } from "./exit-code.js";
 import { logger } from "./logger.js";
+import type { RunSummary } from "./protocol.js";
+import { printTestSuiteResult } from "./reporter/console.js";
 import { writeRunSummaryJson } from "./reporter/json.js";
 import { printSummary } from "./reporter/summary.js";
-import { TestRunner } from "./runner.js";
-import { resolveTarget, type TargetDef } from "./target.js";
+import { failedFileSummary, mergeRunSummaries } from "./run-summary.js";
+import { TestRunner, type AgentRuntime, type TestRunnerOptions } from "./runner.js";
+import { resolveTarget, type Target, type TargetDef } from "./target.js";
 import { startWatchLoop } from "./watch.js";
 
 const usage = `
@@ -32,6 +37,9 @@ const usage = `
     -o, --out <path>                Path of the output file for JSON reporter (default: disabled)
     -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables)
     -d, --delay <s>                 Start running the test suites after this many seconds (default: 0)
+    --runtime <qjs|v8>              GumJS runtime to run the tests in (default: Frida's default, QuickJS)
+    --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
+    --suspended                     Keep the spawned target suspended until a test calls fridaTest.resume() (requires -f)
     -k, --keep                      Keep the generated agent bundle in .frida-test-cache/
     --no-cache                      Skip the agent bundle cache and always recompile
     -w, --watch                     Re-run on changes to <src_path>... without re-spawning/re-attaching
@@ -44,6 +52,9 @@ const usage = `
 `;
 
 class CliError extends Error {}
+
+/** Set when a run left a session that keeps the event loop alive (see `TestRunner.hasAbandonedSession`). */
+let mustExitExplicitly = false;
 
 function fail(message: string): never {
   throw new CliError(message);
@@ -65,7 +76,7 @@ function parseKeepaliveInterval(value: unknown): number {
   return n;
 }
 
-async function runOnceAndReport(runner: TestRunner, timeout: number, outPath: string | undefined): Promise<void> {
+async function runOnceAndReport(run: () => Promise<RunSummary>, timeout: number, outPath: string | undefined): Promise<void> {
   let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     if (timeout > 0) {
@@ -77,7 +88,7 @@ async function runOnceAndReport(runner: TestRunner, timeout: number, outPath: st
 
   let runSummary;
   try {
-    const testsPromise = runner.runTests();
+    const testsPromise = run();
     testsPromise.catch(() => {});
     runSummary = await Promise.race([testsPromise, timeoutPromise]);
   } finally {
@@ -120,6 +131,9 @@ async function main(): Promise<void> {
       timeout: { type: "string", short: "t", default: "600" },
       keep: { type: "boolean", short: "k", default: false },
       "no-cache": { type: "boolean", default: false },
+      runtime: { type: "string" },
+      isolate: { type: "boolean", default: false },
+      suspended: { type: "boolean", default: false },
       watch: { type: "boolean", short: "w", default: false },
       verbose: { type: "boolean", short: "v", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -205,11 +219,35 @@ async function main(): Promise<void> {
   const delay = parseNonNegativeInt(values.delay, "delay");
   const timeout = parseNonNegativeInt(values.timeout, "timeout");
 
+  let runtime: AgentRuntime | undefined;
+  if (values.runtime !== undefined) {
+    if (values.runtime !== "qjs" && values.runtime !== "v8") fail(`Invalid runtime "${values.runtime}": must be qjs or v8`);
+    runtime = values.runtime;
+  }
+  if (values.isolate && !("file" in targetDef)) fail("--isolate requires a target to spawn (-f)");
+  if (values.suspended && !("file" in targetDef)) fail("--suspended requires a target to spawn (-f)");
+  if (values.isolate && values.watch) fail("--isolate cannot be combined with --watch, which reuses one target process");
+
+  const runnerOptions: TestRunnerOptions = { runtime, suspended: values.suspended };
+  const bundleOptions: BundleAgentOptions = { keep: values.keep, noCache: values["no-cache"] };
+
   logger.info(`Collecting tests from ${positionals.join(", ")}...`);
   const testSuitePaths = await collectTestSuitePaths(positionals);
 
+  if (values.isolate) {
+    logger.info(`Resolving devices...`);
+    const device = await resolveDevice(deviceSelector);
+    const isolated = new IsolatedRun(device, targetDef, testSuitePaths, bundleOptions, runnerOptions, values.verbose, delay);
+    try {
+      await runOnceAndReport(() => isolated.run(), timeout, values.out);
+    } finally {
+      await isolated.dispose();
+    }
+    return;
+  }
+
   logger.info(`Bundling testSuites with frida-test agent...`);
-  const agentBundle = await bundleAgent(testSuitePaths, { keep: values.keep, noCache: values["no-cache"] });
+  const agentBundle = await bundleAgent(testSuitePaths, bundleOptions);
 
   logger.info(`Resolving devices...`);
   const device = await resolveDevice(deviceSelector);
@@ -217,7 +255,7 @@ async function main(): Promise<void> {
   logger.info(`Resolving target...`);
   const target = await resolveTarget(device, targetDef);
 
-  const runner = new TestRunner(device, target, agentBundle, values.verbose);
+  const runner = new TestRunner(device, target, agentBundle, values.verbose, runnerOptions);
 
   const runFirst = async (): Promise<void> => {
     logger.info(`Starting frida-test agent on the remote device...`);
@@ -228,7 +266,7 @@ async function main(): Promise<void> {
       await sleep(delay * 1000);
     }
 
-    await runOnceAndReport(runner, timeout, values.out);
+    await runOnceAndReport(() => runner.runTests(), timeout, values.out);
   };
 
   try {
@@ -244,19 +282,30 @@ async function main(): Promise<void> {
         process.exitCode = 1;
       }
 
-      await new Promise<void>((resolve) => {
-        const loop = startWatchLoop({
-          srcPaths: positionals,
-          runner,
-          bundleOptions: { keep: values.keep, noCache: values["no-cache"] },
-          runAndReport: (r) => runOnceAndReport(r, timeout, values.out),
-        });
+      if (runner.isTargetLost) {
+        logger.error(
+          "The target crashed or its agent thread is blocked, so it can't run another agent: not watching. Restart frida-test to continue.",
+        );
+        return;
+      }
 
+      await new Promise<void>((resolve) => {
         const onSigint = (): void => {
           process.off("SIGINT", onSigint);
           console.log(chalk.dim("\nStopping watch mode..."));
           loop.stop().then(resolve, resolve);
         };
+
+        const loop = startWatchLoop({
+          srcPaths: positionals,
+          runner,
+          bundleOptions,
+          runAndReport: (r) => runOnceAndReport(() => r.runTests(), timeout, values.out),
+          onTargetLost: () => {
+            process.off("SIGINT", onSigint);
+            resolve();
+          },
+        });
         process.on("SIGINT", onSigint);
 
         console.log(chalk.dim(`\nWatching ${positionals.join(", ")} for changes... (press Ctrl+C to stop)`));
@@ -264,16 +313,84 @@ async function main(): Promise<void> {
     }
   } finally {
     await runner.dispose();
+    mustExitExplicitly ||= runner.hasAbandonedSession;
   }
 }
 
-main().catch((error: unknown) => {
-  if (error instanceof CliError) {
-    logger.error(error.message);
-    console.log(chalk.dim(usage));
-  } else {
-    const msg = error instanceof Error ? error.message : String(error);
-    logger.error(`Fatal error: ${msg}`);
+/**
+ * `--isolate`: runs each test file on its own, in a target spawned for it and killed after it, so that no state (hooks,
+ * patches, globals, a crash or a blocked agent thread) carries over from one file to the next, and a file that fails to
+ * load fails only itself.
+ */
+class IsolatedRun {
+  private current?: { runner: TestRunner; target: Target };
+
+  constructor(
+    private readonly device: Device,
+    private readonly targetDef: TargetDef,
+    private readonly testSuitePaths: string[],
+    private readonly bundleOptions: BundleAgentOptions,
+    private readonly runnerOptions: TestRunnerOptions,
+    private readonly verbose: boolean,
+    private readonly delay: number,
+  ) {}
+
+  async run(): Promise<RunSummary> {
+    const summaries: RunSummary[] = [];
+    for (const suitePath of this.testSuitePaths) {
+      const name = path.relative(process.cwd(), suitePath) || suitePath;
+      const start = Date.now();
+      try {
+        logger.info(`Running ${name} in a fresh target process...`);
+        const bundle = await bundleAgent([suitePath], this.bundleOptions);
+        const target = await resolveTarget(this.device, this.targetDef);
+        const runner = new TestRunner(this.device, target, bundle, this.verbose, this.runnerOptions);
+        this.current = { runner, target };
+        await runner.initialize();
+        if (this.delay > 0) {
+          logger.info(`Waiting ${this.delay} second(s) before starting tests...`);
+          await sleep(this.delay * 1000);
+        }
+        summaries.push(await runner.runTests());
+      } catch (error) {
+        const summary = failedFileSummary(name, error, Date.now() - start);
+        printTestSuiteResult(summary.testSuitesResults[0]);
+        summaries.push(summary);
+      } finally {
+        await this.dispose();
+      }
+    }
+    return mergeRunSummaries(summaries);
   }
-  process.exitCode = 1;
-});
+
+  async dispose(): Promise<void> {
+    const current = this.current;
+    this.current = undefined;
+    if (current === undefined) return;
+    await current.runner.dispose();
+    mustExitExplicitly ||= current.runner.hasAbandonedSession;
+    try {
+      await this.device.kill(current.target.pid);
+    } catch {
+      // already gone (crashed or exited)
+    }
+  }
+}
+
+main()
+  .catch((error: unknown) => {
+    if (error instanceof CliError) {
+      logger.error(error.message);
+      console.log(chalk.dim(usage));
+    } else {
+      const msg = error instanceof Error ? error.message : String(error);
+      logger.error(`Fatal error: ${msg}`);
+    }
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    if (mustExitExplicitly) {
+      // Flush what's still queued for stdout/stderr (pipes are asynchronous on some platforms) before exiting.
+      process.stdout.write("", () => process.stderr.write("", () => process.exit()));
+    }
+  });

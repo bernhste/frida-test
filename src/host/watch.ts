@@ -46,6 +46,11 @@ export interface WatchLoopOptions {
   /** Runs the tests on the already-reloaded runner and reports the result (printing, exit code, JSON output, ...). */
   runAndReport: (runner: TestRunner) => Promise<void>;
   debounceMs?: number;
+  /**
+   * Called when a run was aborted in a way that leaves the target unusable (it crashed, or its agent thread is blocked);
+   * the loop has stopped watching by then.
+   */
+  onTargetLost?: () => void;
 }
 
 export interface WatchLoop {
@@ -61,7 +66,7 @@ export interface WatchLoop {
  * follow-up run once the current one finishes, rather than queued individually.
  */
 export function startWatchLoop(options: WatchLoopOptions): WatchLoop {
-  const { srcPaths, runner, bundleOptions, runAndReport, debounceMs } = options;
+  const { srcPaths, runner, bundleOptions, runAndReport, debounceMs, onTargetLost } = options;
   let running = false;
   let pending = false;
   let stopped = false;
@@ -97,6 +102,14 @@ export function startWatchLoop(options: WatchLoopOptions): WatchLoop {
           } catch (error) {
             logger.error(`Watch run failed: ${(error as Error).message}`);
             process.exitCode = 1;
+          }
+          if (runner.isTargetLost) {
+            logger.error(
+              "The target crashed or its agent thread is blocked, so it can't run another agent: stopped watching. Restart frida-test to continue.",
+            );
+            stopped = true;
+            handle.close();
+            onTargetLost?.();
           }
         } while (pending && !stopped);
       } finally {

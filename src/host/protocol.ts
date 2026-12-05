@@ -1,5 +1,14 @@
 export type TestStatus = "passed" | "failed" | "skipped";
 
+/**
+ * Why a test failed when the reason was not an assertion or a thrown error. Always comes with `status: "failed"`, so a
+ * consumer that only looks at `status` still counts it correctly.
+ * - `timeout`: the test (or one of its hooks) exceeded its timeout.
+ * - `crashed`: the target process died or detached while the test was running.
+ * - `incomplete`: the test never ran because the run was aborted (crash or unresponsive agent) before reaching it.
+ */
+export type FailureReason = "timeout" | "crashed" | "incomplete";
+
 export interface TestError {
   message: string;
   stack?: string;
@@ -10,6 +19,7 @@ export interface TestResult {
   status: TestStatus;
   durationMs: number;
   error?: TestError;
+  failureReason?: FailureReason;
   children?: TestResult[];
 }
 
@@ -19,16 +29,39 @@ export interface TestSuiteResult {
   testResult?: TestResult;
 }
 
+/** A unit of work the agent bounds with a timeout. `beforeAll`/`afterAll` belong to a describe, the others to a test. */
+export type StepKind = "test" | "beforeEach" | "afterEach" | "beforeAll" | "afterAll";
+
+export interface PlannedSuite {
+  name: string;
+  /** Number of `it`/`test` leaves in the suite, skipped ones included. */
+  tests: number;
+}
+
 export type AgentMessage =
   | { type: "agent-ready" }
+  | { type: "run-started"; suites: PlannedSuite[] }
   | { type: "test-suite-started"; name: string }
+  /**
+   * Sent before every step that runs user code under a timeout, so the host can tell an agent whose JavaScript thread is
+   * blocked (and can no longer enforce its own timeout) from a slow one. `suite` is absent for root-level hooks. `path`
+   * holds the names from the suite's top-level node down to the test (or, for `beforeAll`/`afterAll`, the describe).
+   */
+  | { type: "step-started"; suite?: string; path: string[]; step: StepKind; timeoutMs: number }
+  | { type: "test-finished"; suite: string; path: string[]; result: TestResult }
   | { type: "test-suite-finished"; name: string; result: TestSuiteResult }
+  /** Sent by `fridaTest.resume()`; the host resumes a target spawned with `--suspended` and answers with `resume-ack`. */
+  | { type: "resume-request" }
   | { type: "run-finished" };
 
 const AGENT_MESSAGE_TYPES: Record<AgentMessage["type"], true> = {
   "agent-ready": true,
+  "run-started": true,
   "test-suite-started": true,
+  "step-started": true,
+  "test-finished": true,
   "test-suite-finished": true,
+  "resume-request": true,
   "run-finished": true,
 };
 
@@ -38,11 +71,33 @@ export function isAgentMessage(value: unknown): value is AgentMessage {
   return typeof type === "string" && Object.hasOwn(AGENT_MESSAGE_TYPES, type);
 }
 
+/** Messages the host posts to the agent. */
+export type HostMessage = { type: "resume-ack" } | { type: "step-ack" };
+
+/** Options of the agent's `runTests(verbose, options)` RPC export. */
+export interface RunOptions {
+  /**
+   * Wait for a `step-ack` from the host after each `step-started` before running the step. Messages still queued in the
+   * target when it dies are lost, so without this the host may blame a crash on an earlier step than the one running.
+   */
+  acknowledgeSteps?: boolean;
+}
+
+export interface RunAbort {
+  reason: Exclude<FailureReason, "incomplete">;
+  message: string;
+}
+
 export interface RunSummary {
   total: number;
   passed: number;
+  /** Includes the tests counted in `incomplete`. */
   failed: number;
   skipped: number;
   durationMs: number;
   testSuitesResults: TestSuiteResult[];
+  /** Tests that never ran because the run was aborted; present only when the run was aborted. */
+  incomplete?: number;
+  /** Set when the run was cut short by a crash or an unresponsive agent. */
+  aborted?: RunAbort;
 }
