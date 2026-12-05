@@ -1,4 +1,4 @@
-/// <reference types="../../src/agent-runtime/globals.d.ts" />
+/// <reference types="../../../src/agent-runtime/globals.d.ts" />
 describe("per-test timeout", () => {
   it("accepts a custom timeout and still passes when it finishes in time", () => {
     expect(1 + 1).toBe(2);

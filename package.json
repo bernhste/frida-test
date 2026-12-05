@@ -50,20 +50,21 @@
     "watch": "tsc -b --watch",
     "clean": "tsc -b --clean && rimraf dist",
     "test:unit": "jest",
-    "test:integration:android": "npm run build && npx frida-test -U -f 'com.android.settings' ./tests/integration/",
-    "test:e2e:android": "npm run build && node ./tests/e2e/load-error.mjs -U -f com.android.settings && node ./tests/e2e/aborted-run.mjs -U -f com.android.settings",
-    "prepublishOnly": "npm run clean && npm run build && npm run test:unit && npm run test:integration:android && npm run test:e2e:android"
+    "test:integration:android": "npm run test:integration:suites:android && npm run test:integration:cli:android",
+    "test:integration:suites:android": "npm run build && npx frida-test -U -f 'com.android.settings' ./tests/integration/suites/",
+    "test:integration:cli:android": "npm run build && node ./tests/integration/cli/load-error.mjs -U -f com.android.settings && node ./tests/integration/cli/aborted-run.mjs -U -f com.android.settings",
+    "prepublishOnly": "npm run clean && npm run build && npm run test:unit && npm run test:integration:android"
   },
   "dependencies": {
     "chalk": "^6.0.1",
-    "frida": "^17.30.0",
+    "frida": "^17.31.0",
     "frida-compile": "^19.1.0"
   },
   "devDependencies": {
     "@jest/globals": "^30.5.2",
-    "@swc/core": "^1.16.22",
+    "@swc/core": "^1.16.30",
     "@swc/jest": "^0.2.39",
-    "@types/frida-gum": "^19.13.0",
+    "@types/frida-gum": "^19.14.0",
     "@types/node": "^26.6.11",
     "jest": "^30.5.2",
     "rimraf": "^6.1.4",

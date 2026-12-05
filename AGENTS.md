@@ -24,11 +24,13 @@ The codebase is split into two distinct runtimes with strict boundaries:
 
 ## Two Test Layers (Do Not Mix)
 
+The split is by what a test needs, not by how much of the tool it covers: **unit tests** are plain TypeScript run by Jest with no real Frida (Frida is mocked); **integration tests** need a real Frida target (Gum, RPC, real agent crashes and hangs, the CLI's exit code and JSON report from a real run).
+
 | Layer | Location | Runner | Imports & Globals |
 | --- | --- | --- | --- |
-| **Host unit tests** | `tests/unit/*.test.ts` | Jest on Node.js (`npm run test:unit`) | Explicitly `import { describe, it, expect, jest, ... } from "@jest/globals";` |
-| **Target integration tests** | `tests/integration/*.test.ts` | `frida-test` inside a target process | Start with `/// <reference types="../../src/agent-runtime/globals.d.ts" />`, end with `export {};`, and use `frida-test` globals (`describe`, `it`/`test`, `expect`, `before*`/`after*`, `fn`, `spyOn`, `fridaTest`). **Never** import `@jest/globals`. |
-| **CLI end-to-end checks** | `tests/e2e/*.mjs` (+ `tests/e2e/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target (`npm run test:e2e:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle or a run (e.g. throw at load time, block the agent thread, kill the target), so keep them out of `tests/integration/`. |
+| **Unit tests** | `tests/unit/*.test.ts` | Jest on Node.js (`npm run test:unit`) | Explicitly `import { describe, it, expect, jest, ... } from "@jest/globals";` |
+| **Integration: agent suites** | `tests/integration/suites/*.test.ts` | `frida-test` inside a target process (`npm run test:integration:suites:android`) | Start with `/// <reference types="../../../src/agent-runtime/globals.d.ts" />`, end with `export {};`, and use `frida-test` globals (`describe`, `it`/`test`, `expect`, `before*`/`after*`, `fn`, `spyOn`, `fridaTest`). **Never** import `@jest/globals`. |
+| **Integration: CLI checks** | `tests/integration/cli/*.mjs` (+ `tests/integration/cli/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target and assert on its exit code, output and JSON report (`npm run test:integration:cli:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle or a run (e.g. throw at load time, block the agent thread, kill the target), so keep them out of `tests/integration/suites/`: frida-test collects `*.test.ts` recursively. |
 
 ## Key Commands
 
@@ -37,9 +39,10 @@ The codebase is split into two distinct runtimes with strict boundaries:
 - **Run host unit tests**: `npm run test:unit`
 - **Typecheck host unit tests** (`@swc/jest` does not typecheck): `npx tsc -p tests/unit/tsconfig.json`
 - **Dry-run compile & typecheck `src/agent-runtime/` + integration suites (no device needed)**:
-  `npm run build && node ./bin/frida-test-compile.js ./tests/integration -o /tmp/frida-test-agent.js`
-- **Run Android integration tests**: `npm run test:integration:android`
-- **Run CLI end-to-end checks**: `npm run test:e2e:android`, or on the local device `npm run build && node ./tests/e2e/load-error.mjs -D local -f /bin/cat && node ./tests/e2e/aborted-run.mjs -D local -f /bin/cat`
+  `npm run build && node ./bin/frida-test-compile.js ./tests/integration/suites -o /tmp/frida-test-agent.js`
+- **Run all Android integration tests** (suites, then CLI checks): `npm run test:integration:android`
+- **Run only the agent suites**: `npm run test:integration:suites:android`
+- **Run only the CLI checks**: `npm run test:integration:cli:android`, or on the local device `npm run build && node ./tests/integration/cli/load-error.mjs -D local -f /bin/cat && node ./tests/integration/cli/aborted-run.mjs -D local -f /bin/cat`
 
 ## Coding & Maintenance Conventions
 

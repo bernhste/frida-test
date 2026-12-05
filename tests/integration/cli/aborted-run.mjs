@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// End-to-end checks, against a real Frida target spawned with -f, that frida-test:
+// CLI integration checks, against a real Frida target spawned with -f, that frida-test:
 // - aborts a run whose agent thread is blocked, blaming the test that blocked it (host-side watchdog),
 // - reports the test that was running when the target died as crashed,
 // - marks the tests after either one as not run, in the console and the JSON report, and exits non-zero,
 // - with --isolate, runs each file in its own target so the others still run,
 // - with --pause, keeps the target paused until fridaTest.resume().
 //
-// Usage: node tests/e2e/aborted-run.mjs <frida-test device options> -f <target>
-//   -U -f com.android.settings   Android device or emulator (npm run test:e2e:android)
+// Usage: node tests/integration/cli/aborted-run.mjs <frida-test device options> -f <target>
+//   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
 //   -D local -f /bin/cat         local device
 //
 // Needs the host CLI to be built (npm run build).
@@ -18,9 +18,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const cliPath = path.join(repoRoot, "bin", "frida-test.js");
-const fixtures = path.join(repoRoot, "tests", "e2e", "fixtures");
+const fixtures = path.join(repoRoot, "tests", "integration", "cli", "fixtures");
 const abortedRunDir = path.join(fixtures, "aborted-run");
 const targetArgs = process.argv.slice(2);
 // Well past the watchdog (300ms test timeout + 5s grace) plus cleanup, well short of the 600s default -t.
@@ -31,7 +31,7 @@ let cliOutput = "";
 
 /** Runs the CLI to completion; resolves with its exit code, output and JSON report. */
 async function runCli(args) {
-  const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-e2e-"));
+  const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
   const outPath = path.join(outDir, "report.json");
   try {
     const child = spawn(process.execPath, [cliPath, ...targetArgs, "-o", outPath, ...args], {
@@ -116,7 +116,7 @@ const cases = [
 ];
 
 if (!targetArgs.includes("-f") && !targetArgs.includes("--file")) {
-  console.error("Usage: node tests/e2e/aborted-run.mjs <frida-test device options> -f <target>, e.g. -U -f com.android.settings");
+  console.error("Usage: node tests/integration/cli/aborted-run.mjs <frida-test device options> -f <target>, e.g. -U -f com.android.settings");
   process.exit(2);
 }
 
@@ -134,5 +134,5 @@ for (const [name, run] of cases) {
   }
 }
 
-console.log(`\n${cases.length - failed} of ${cases.length} aborted-run e2e checks passed`);
+console.log(`\n${cases.length - failed} of ${cases.length} aborted-run CLI checks passed`);
 process.exitCode = failed > 0 ? 1 : 0;

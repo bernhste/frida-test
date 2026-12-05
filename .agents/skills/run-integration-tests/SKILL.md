@@ -3,7 +3,7 @@ name: run-integration-tests
 description: >-
   Compile, run, and debug frida-test suites on Android USB/emulator targets,
   remote frida-server instances, devcontainer host bridges, or offline bundles.
-  Use this skill when executing tests/integration/ or troubleshooting target
+  Use this skill when executing tests/integration/suites/ or troubleshooting target
   connection, bundling, or runtime errors.
 ---
 
@@ -24,7 +24,7 @@ npm run build
 When no Android device or `frida-server` is running, validate `src/agent-runtime/` and all `*.test.ts` suites by compiling the agent bundle directly:
 
 ```sh
-node ./bin/frida-test-compile.js ./tests/integration -o /tmp/frida-test-agent.js
+node ./bin/frida-test-compile.js ./tests/integration/suites -o /tmp/frida-test-agent.js
 ```
 
 This runs `src/host/collector.ts` and `src/host/bundler.ts` (`frida-compile` + TypeScript typechecking) end-to-end.
@@ -41,7 +41,7 @@ Inside `.devcontainer/`, `.devcontainer/host-services-start.sh` exposes host ser
 To run against the host `frida-server` (for example, attaching to a host process by PID or spawning a binary on the host):
 
 ```sh
-node ./bin/frida-test.js -H "${FRIDA_HOST}" -p <pid> ./tests/integration
+node ./bin/frida-test.js -H "${FRIDA_HOST}" -p <pid> ./tests/integration/suites
 ```
 
 ### Android Device or Emulator (USB / `adb`)
@@ -55,7 +55,7 @@ npm run test:integration:android
 Or target a specific app/suite directly:
 
 ```sh
-node ./bin/frida-test.js -U -f com.android.settings ./tests/integration/basicMatcher.test.ts
+node ./bin/frida-test.js -U -f com.android.settings ./tests/integration/suites/basicMatcher.test.ts
 ```
 
 ### Target & Device Flag Constraints

@@ -37,7 +37,7 @@ description: >-
 
 ## 3. Write Dogfood Integration Tests
 
-Add or update tests under `tests/integration/*.test.ts` covering:
+Add or update tests under `tests/integration/suites/*.test.ts` covering:
 
 1. **Passing assertions**: Direct positive expectations.
 2. **Failing assertions**: Verify that invalid inputs throw clear errors:
@@ -51,10 +51,10 @@ Update the Matchers, Modifiers, Mocking, or Hooks tables/examples in [README.md]
 
 ## 5. Verification Checklist
 
-Because `npm run build` (`tsc -b`) excludes `src/agent-runtime/`, you **must** run `frida-test-compile` to typecheck and bundle the agent runtime against `tests/integration/`:
+Because `npm run build` (`tsc -b`) excludes `src/agent-runtime/`, you **must** run `frida-test-compile` to typecheck and bundle the agent runtime against `tests/integration/suites/`:
 
 1. Build host artifacts: `npm run build`
 2. Run host unit tests & typecheck: `npm run test:unit && npx tsc -p tests/unit/tsconfig.json`
 3. Compile & typecheck the agent runtime + integration suites:
-   `node ./bin/frida-test-compile.js ./tests/integration -o /tmp/frida-test-agent.js`
+   `node ./bin/frida-test-compile.js ./tests/integration/suites -o /tmp/frida-test-agent.js`
 4. If a target device or `frida-server` is reachable, execute the integration suites end-to-end (see the `run-integration-tests` skill).

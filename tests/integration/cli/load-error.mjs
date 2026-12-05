@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// End-to-end check, against a real Frida target, that frida-test reports an exception thrown while the agent
+// CLI integration check, against a real Frida target, that frida-test reports an exception thrown while the agent
 // bundle loads (with the suite's file and line) instead of "unable to find method 'runTests'", and exits
 // non-zero; in watch mode it must report the error and keep watching.
 //
-// Usage: node tests/e2e/load-error.mjs <frida-test device and target options>
-//   -U -f com.android.settings   Android device or emulator (npm run test:e2e:android)
+// Usage: node tests/integration/cli/load-error.mjs <frida-test device and target options>
+//   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
 //   -D local -f /bin/cat         local device; cat waits on the stdin this script keeps open
 //
 // Needs the host CLI to be built (npm run build).
@@ -14,9 +14,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const cliPath = path.join(repoRoot, "bin", "frida-test.js");
-const fixtureDir = path.join(repoRoot, "tests", "e2e", "fixtures", "load-error");
+const fixtureDir = path.join(repoRoot, "tests", "integration", "cli", "fixtures", "load-error");
 const globalsPath = path.join(repoRoot, "src", "agent-runtime", "globals.d.ts").replace(/\\/g, "/");
 const targetArgs = process.argv.slice(2);
 const WAIT_TIMEOUT_MS = 180_000;
@@ -115,7 +115,7 @@ function assertReportsLoadError(output) {
 async function withWatchDir(initialSuite, body) {
   const cacheDir = path.join(repoRoot, ".frida-test-cache");
   await mkdir(cacheDir, { recursive: true });
-  const dir = await mkdtemp(path.join(cacheDir, "e2e-watch-"));
+  const dir = await mkdtemp(path.join(cacheDir, "cli-watch-"));
   const suitePath = path.join(dir, "loadError.test.ts");
   await writeFile(suitePath, initialSuite);
   try {
@@ -190,7 +190,7 @@ const cases = [
 ];
 
 if (targetArgs.length === 0) {
-  console.error("Usage: node tests/e2e/load-error.mjs <frida-test device and target options>, e.g. -U -f com.android.settings");
+  console.error("Usage: node tests/integration/cli/load-error.mjs <frida-test device and target options>, e.g. -U -f com.android.settings");
   process.exit(2);
 }
 
@@ -208,5 +208,5 @@ for (const [name, run] of cases) {
   }
 }
 
-console.log(`\n${cases.length - failed} of ${cases.length} load-error e2e checks passed`);
+console.log(`\n${cases.length - failed} of ${cases.length} load-error CLI checks passed`);
 process.exitCode = failed > 0 ? 1 : 0;
