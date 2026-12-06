@@ -47,6 +47,17 @@ describe("matcher messages", () => {
     }
   });
 
+  it("leave out the undefined properties that deepEqual ignores, as JSON.stringify did, but not in toMatchObject", () => {
+    const value = { type: "int", value: 42, name: undefined };
+    expect(messageOf(() => createMatcher<object>(value).toEqual({ type: "int", value: 43 }))).toBe(
+      'Expected {\n  type: "int",\n  value: 42,\n} to equal {\n  type: "int",\n  value: 43,\n}',
+    );
+    expect(messageOf(() => createMatcher<object[]>([value]).toContainEqual({ value: 1 }))).not.toContain("name: undefined");
+    expect(messageOf(() => createMatcher({ a: value }).toHaveProperty("a", {}))).not.toContain("name: undefined");
+    // toMatchObject requires an expected property to exist, so an undefined one is part of what it checks
+    expect(messageOf(() => createMatcher<object>({}).toMatchObject({ name: undefined }))).toContain("name: undefined");
+  });
+
   it("print primitives as before", () => {
     expect(messageOf(() => createMatcher(1).toBe(2))).toBe("Expected 1 to be 2");
     expect(messageOf(() => createMatcher<unknown>("a").toBeNull())).toBe("Expected a to be null");

@@ -76,6 +76,14 @@ function brief(value: unknown): string {
   return (typeof value === "object" || typeof value === "function") && value !== null ? formatValue(value) : String(value);
 }
 
+/**
+ * A value in the message of a matcher that compares with deepEqual, which ignores properties whose value is undefined:
+ * they are left out, as in the diff (JSON.stringify, which messages used before, dropped them too).
+ */
+function looseValue(value: unknown): string {
+  return formatValue(value, { omitUndefinedProperties: true });
+}
+
 const assert = (condition: boolean, message: string): void => {
   if (!condition) throw new AssertionError(message);
 };
@@ -267,7 +275,7 @@ export function matchesThrown(caught: unknown, errorMatch: ErrorMatch): boolean 
 }
 
 export function describeCaught(caught: unknown): string {
-  return caught instanceof Error ? `${caught.constructor.name}: "${caught.message}"` : formatValue(caught);
+  return caught instanceof Error ? `${caught.constructor.name}: "${caught.message}"` : looseValue(caught);
 }
 
 function describeErrorMatch(errorMatch: ErrorMatch): string {
@@ -290,7 +298,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       compare(Object.is(actual, expected), `Expected ${brief(actual)} ${phrase} be ${brief(expected)}`, { matcher: "toBe", expected, actual }),
 
     toEqual: (expected) =>
-      compare(deepEqual(actual, expected), `Expected ${formatValue(actual)} ${phrase} equal ${formatValue(expected)}`, {
+      compare(deepEqual(actual, expected), `Expected ${looseValue(actual)} ${phrase} equal ${looseValue(expected)}`, {
         matcher: "toEqual",
         expected,
         actual,
@@ -368,7 +376,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       compare(
         pass,
         hasValueArg
-          ? `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}" with value ${formatValue(valueArgs[0])} but got ${found ? formatValue(value) : "no such property"}`
+          ? `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}" with value ${looseValue(valueArgs[0])} but got ${found ? looseValue(value) : "no such property"}`
           : `Expected ${describeCaught(actual)} ${phrase} have property "${path.join(".")}"`,
         hasValueArg && found ? { matcher: "toHaveProperty", expected: valueArgs[0], actual: value, ignoresUndefinedProperties: true } : undefined,
       );
@@ -398,7 +406,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       assert(Array.isArray(actual) || actual instanceof Set, "Expected an array or Set");
       const items = actual instanceof Set ? [...actual] : (actual as readonly unknown[]);
       const contains = items.some((item) => deepEqual(item, expected));
-      check(contains, `Expected ${formatValue(actual)} ${phrase} contain an item equal to ${formatValue(expected)}`);
+      check(contains, `Expected ${looseValue(actual)} ${phrase} contain an item equal to ${looseValue(expected)}`);
     },
 
     toThrow: (errorMatch) => {
@@ -450,7 +458,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       // With one call, diff against its arguments; with several, against the list of all calls.
       compare(
         match,
-        `Expected mock ${phrase} have been called with ${formatValue(expected)} but got ${formatValue(calls)}`,
+        `Expected mock ${phrase} have been called with ${looseValue(expected)} but got ${looseValue(calls)}`,
         calls.length > 0
           ? {
               matcher: "toHaveBeenCalledWith",
@@ -469,7 +477,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       const match = calls.length > 0 && deepEqual(last, expected);
       compare(
         match,
-        `Expected mock ${phrase} have last been called with ${formatValue(expected)} but got ${calls.length > 0 ? formatValue(last) : "no calls"}`,
+        `Expected mock ${phrase} have last been called with ${looseValue(expected)} but got ${calls.length > 0 ? looseValue(last) : "no calls"}`,
         calls.length > 0 ? { matcher: "toHaveBeenLastCalledWith", expected, actual: last, ignoresUndefinedProperties: true } : undefined,
       );
     },
@@ -482,7 +490,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       const match = call !== undefined && deepEqual(call, expected);
       compare(
         match,
-        `Expected mock ${phrase} have been called on call ${n} with ${formatValue(expected)} but got ${call !== undefined ? formatValue(call) : "no such call"}`,
+        `Expected mock ${phrase} have been called on call ${n} with ${looseValue(expected)} but got ${call !== undefined ? looseValue(call) : "no such call"}`,
         call !== undefined ? { matcher: "toHaveBeenNthCalledWith", expected, actual: call, ignoresUndefinedProperties: true } : undefined,
       );
     },
