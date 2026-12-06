@@ -47,7 +47,7 @@ Add or update tests under `tests/integration/suites/*.test.ts` covering:
 
 ## 4. Update Documentation
 
-Update the Matchers, Modifiers, Mocking, or Hooks tables/examples in [README.md](../../../README.md) to reflect the new public API.
+Update the Matchers and Modifiers tables in [docs/matchers.md](../../../docs/matchers.md), the mocking docs in [docs/mocking.md](../../../docs/mocking.md), or the hooks docs in [docs/writing-tests.md](../../../docs/writing-tests.md) to reflect the new public API; touch [README.md](../../../README.md) only if the getting-started overview changes.
 
 ## 5. Verification Checklist
 

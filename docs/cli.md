@@ -1,0 +1,147 @@
+# Running Tests
+
+[← Back to README](../README.md)
+
+`frida-test` takes one or more directories, collects every `*.test.ts` file below them, compiles them together with the framework agent, and runs the resulting agent on the target.
+
+```sh
+frida-test [options] <dir...>
+```
+
+The device, target and session options are those of Frida's own CLI with the test directories. Like `frida`, `frida-test` uses the local device unless told otherwise, and reads these environment variables:
+
+| Environment variable | Description |
+| --- | --- |
+| `FRIDA_DEVICE` | The device ID to use when none of `-D`, `-U`, `-R` and `-H` is given |
+| `FRIDA_HOST` | The remote frida-server to use when none of `-D`, `-U`, `-R` and `-H` is given and `FRIDA_DEVICE` is not set |
+| `FRIDA_CERTIFICATE`, `FRIDA_ORIGIN`, `FRIDA_TOKEN` | Defaults for `--certificate`, `--origin` and `--token` |
+| `FRIDA_DEVICE_OPTIONS` | Device options, as with `--device-option`, separated by spaces (shell quoting applies) |
+
+Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Remote options (`--certificate`, `--origin`, `--token`, `--keepalive-interval`) only apply with `-R` or `-H`.
+
+## Options
+
+| Option | Description |
+| --- | --- |
+| `-D, --device <id>` | Connect to device with the given ID |
+| `-U, --usb` | Connect to USB device |
+| `-R, --remote` | Connect to remote frida-server |
+| `-H, --host <host>` | Connect to remote frida-server on HOST |
+| `--certificate <cert>` | Speak TLS with HOST, expecting CERTIFICATE |
+| `--origin <origin>` | Connect to remote server with "Origin" header set to ORIGIN |
+| `--token <token>` | Authenticate with HOST using TOKEN |
+| `--keepalive-interval <interval>` | Set keepalive interval in seconds, or 0 to disable (defaults to -1) |
+| `--device-option <option>` | Override a backend-specific option, such as `control-endpoint=(string)localabstract:/my-frida-server` (types: `string`, `bool`, `int`) |
+| `-f, --file <target>` | Spawn FILE |
+| `-F, --attach-frontmost` | Attach to frontmost application |
+| `-n, --attach-name <name>` | Attach to NAME |
+| `-N, --attach-identifier <id>` | Attach to IDENTIFIER |
+| `-p, --attach-pid <pid>` | Attach to PID |
+| `--stdio <inherit\|pipe>` | Stdio behavior when spawning (defaults to `inherit`); with `pipe`, the program's output is printed by `frida-test` |
+| `--env <KEY=VALUE>` | Set an environment variable when spawning (may be used multiple times) |
+| `--aux <option>` | Set aux option when spawning, such as `uid=(int)42` (types: `string`, `bool`, `int`) |
+| `--realm <native\|emulated>` | Realm to attach in |
+| `--exceptor <full\|handler-only\|off>` | Configure the exception handling mode |
+| `--disable-unwind-broker` | Disable the unwind broker |
+| `--disable-exit-monitor` | Disable the exit monitor. Messages a test sends right before the target exits can then get lost |
+| `--disable-thread-suspend-monitor` | Disable the thread suspend monitor |
+| `--linker-notifier-offset <offset>` | Add a linker notifier OFFSET (may be specified multiple times) |
+| `-o, --out <path>` | Path of the output file for the JSON report (default: disabled; see [JSON Report](./reports.md#json-report)) |
+| `-g, --test-name-pattern <regex>` | Run only the tests whose full name matches REGEX, case-insensitively; the others are reported as skipped (see [Filtering Tests by Name](./writing-tests.md#filtering-tests-by-name)) |
+| `--reporter <pretty\|ndjson>` | `ndjson` streams one JSON record per line to stdout, and prints for people to stderr (default: `pretty`; see [Streaming Results](./reports.md#streaming-results)) |
+| `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables) |
+| `-d, --delay <s>` | Start running the test suites after this many seconds (default: `0`) |
+| `--runtime <qjs\|v8>` | Script runtime to run the tests in (default: Frida's default, QuickJS) |
+| `--isolate` | Run each test file in a freshly spawned target, killed afterwards (requires `-f`; see [Isolating Test Files](#isolating-test-files)) |
+| `--pause` | Leave the spawned target paused until a test calls [`fridaTest.resume()`](./mocking.md#resuming-a-paused-target); resumed after the run if no test did (requires `-f`) |
+| `--kill-on-exit` | Kill the spawned target when the run is over |
+| `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
+| `-w, --watch` | Re-run on changes to `<dir...>`, reusing the spawned/attached target (see [Watch Mode](#watch-mode)) |
+| `-v, --verbose` | Enable verbose logging |
+| `-h, --help` | Shows the help message |
+
+## Watch Mode
+
+With `-w`/`--watch`, after the first run `frida-test` keeps the target process attached and watches `<dir...>` for changes. On a change it re-collects the test suites (so added/removed files are picked up), rebundles (reusing the [bundle cache](#agent-bundle-caching) for anything unchanged), and reloads the bundle into the *same* attached process - no re-spawn, no re-attach, no `-d` delay - before re-running and printing a fresh summary. Changes that arrive while a run is already in progress are coalesced into a single follow-up run rather than queued one-by-one. If a suite throws while the bundle loads (for example by touching `ObjC.classes` at the top level on Android), the error and its stack are printed and watching continues, including when this happens on the first run; the next save re-runs. Press Ctrl+C to stop.
+
+If a run [crashes](./writing-tests.md#crashes) the target or [blocks the agent's thread](./writing-tests.md#timeouts), the target can't run another agent, so watch mode stops with an error; restart `frida-test` to continue. `--watch` can't be combined with `--isolate`.
+
+## Isolating Test Files
+
+By default every test file runs in one agent inside one target process, so state left behind by one file (hooks, patched memory, app state) is visible to the next, and a file that throws while loading, crashes the target, or blocks the agent's thread stops all of them. With `--isolate`, `frida-test` bundles each test file on its own and runs it in a target spawned for it (`-f`), which it kills once the file has run. A file that fails to load is reported as a failed suite named after the file, and the other files still run. The summary, JSON report and exit code cover all files together. Spawning a process per file makes the run slower.
+
+## Choosing the JavaScript Runtime
+
+`--runtime qjs` or `--runtime v8` loads the agent into that GumJS runtime, to test code whose behaviour differs between them (performance, `Error.stack` format, language features). Without it, Frida picks its default runtime (QuickJS).
+
+## Agent Bundle Caching
+
+Bundling (`frida-compile` plus typechecking) is skipped when nothing that could change the bundle or its typecheck has changed; there is nothing to configure. Bundles are kept in `.frida-test-cache/bundles/`. A cached bundle is used only if all of these are unchanged:
+
+- the versions of frida-compile, frida and Node.js, and frida-test's agent runtime;
+- your `tsconfig.json` and any config it `extends`;
+- every TypeScript file in your project (`.ts`, `.tsx`, `.mts`, `.cts`, `.d.ts`; `node_modules` and dot-directories aside), so a change to a type-only import or a declaration file is typechecked again;
+- `package.json` and the lockfile, which pin the `@types` packages;
+- every file the bundle was built from, including modules under `node_modules`, listed in a manifest next to the bundle that is read from its source map.
+
+Editing a TypeScript file the tests don't use also recompiles; that costs time, never correctness. `-k`/`--keep` always recompiles, so there's a fresh workdir to inspect.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Every test passed (also when there are 0 tests) |
+| `1` | At least one test failed (including a test that timed out, crashed the target or never ran because the run was aborted), or the run itself failed (bad arguments, the target couldn't be attached, the script was destroyed unexpectedly, the `-t` timeout was hit) |
+
+`frida-test` uses the same exit code for both a failing run and a failed run, so a CI job only needs to check whether the command exited non-zero.
+
+## `frida-test` Examples
+
+```sh
+# Spawn an Android app on a USB device, tests in ./tests/android and ./tests/shared
+frida-test -U -f org.owasp.mastestapp ./tests/android ./tests/shared
+
+# Attach to a running process by PID on a USB device
+frida-test -U -p 4926 ./tests/android
+
+# Attach to a running iOS app by identifier
+frida-test -U -N org.owasp.mastestapp.MASTestApp-iOS ./tests/ios ./tests/shared
+
+# Run each test file in its own freshly spawned app, in the V8 runtime
+frida-test -U -f org.owasp.mastestapp --isolate --runtime v8 ./tests/android
+
+# Hook before the app runs: the app stays paused until a test calls fridaTest.resume()
+frida-test -U -f org.owasp.mastestapp --pause ./tests/startup
+
+# Choose the device through the environment, as with frida
+FRIDA_DEVICE=emulator-5554 frida-test -f org.owasp.mastestapp ./tests/android
+
+# Connect to a remote frida-server on HOST with authentication
+frida-test -H 192.168.1.10:27042 --token secret -p 4926 ./tests/shared
+```
+
+## Compiling the Agent
+
+`frida-test` automatically bundles the test suites and compiles them together with the testing framework into a Frida agent.
+
+If you only want to compile this agent, use `frida-test-compile`:
+
+```sh
+frida-test-compile [options] <dir...>
+```
+
+| Option | Description |
+| --- | --- |
+| `-o, --out <path>` | Path of the output file for the compiled agent (default: stdout) |
+| `-k, --keep` | Keep the generated agent bundle in `.frida-test-cache/` |
+| `-h, --help` | Shows the help message |
+
+### `frida-test-compile` Examples
+
+```sh
+# Collects all tests in ./tests, compiles the frida-test agent, and prints it to stdout
+frida-test-compile ./tests
+
+# Collects all tests in ./tests, compiles the frida-test agent, and stores it in ./frida-test-agent.js
+frida-test-compile ./tests -o ./frida-test-agent.js
+```
