@@ -1,8 +1,8 @@
-name: Test frida-test iOS Simulator
+name: Test iOS Simulator
 
 # frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator, on QuickJS. Suites that need
 # Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
-# Simulator's apps can't be, so they run on Android only (test.yml).
+# Simulator's apps can't be, so they run on Android only (test-android.yml).
 on:
   push:
     # only changes to what the tests use boot the simulator
@@ -94,7 +94,7 @@ jobs:
           enableCrossOsArchive: true
 
   test:
-    name: Test host iOS Simulator (qjs)
+    name: iOS Simulator (qjs)
     runs-on: macos-15
     needs:
       - build-frida-ios-simulator
@@ -164,7 +164,7 @@ jobs:
         run: |
           [ -f test-output-ios.log ] || exit 0
           {
-            echo "### Test host iOS Simulator (qjs)"
+            echo "### iOS Simulator (qjs)"
             echo '```'
             cat test-output-ios.log
             echo '```'

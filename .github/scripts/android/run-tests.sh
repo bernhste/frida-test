@@ -32,7 +32,7 @@ fi
 cat test-output-android.log
 
 {
-  echo "### Test host Android ($RUNTIME)"
+  echo "### Android ($RUNTIME)"
   echo '```'
   cat test-output-android.log
   echo '```'

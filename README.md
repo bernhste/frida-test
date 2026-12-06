@@ -1,6 +1,7 @@
 # frida-test Documentation
 
-[![Test frida-test](https://github.com/bernhste/frida-test/actions/workflows/test.yml/badge.svg)](https://github.com/bernhste/frida-test/actions/workflows/test.yml)
+[![Test Android](https://github.com/bernhste/frida-test/actions/workflows/test-android.yml/badge.svg)](https://github.com/bernhste/frida-test/actions/workflows/test-android.yml)
+[![Test iOS Simulator](https://github.com/bernhste/frida-test/actions/workflows/test-ios.yml/badge.svg)](https://github.com/bernhste/frida-test/actions/workflows/test-ios.yml)
 
 This is a small test framework which runs on the target. It is used to unit test Frida code running on actual devices. It was originally developed to test the Frida agent code used in [frooky](https://github.com/cpholguera/frooky).
 

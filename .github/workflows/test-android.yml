@@ -1,4 +1,7 @@
-name: Test frida-test
+name: Test Android
+
+# Unit tests, the npm package, and the agent suites and CLI checks on an Android emulator, on QuickJS and V8. Also the
+# gate of publish.yml, which publishes the package built here. The iOS Simulator runs in test-ios.yml.
 
 on:
   workflow_call:
@@ -9,7 +12,7 @@ permissions:
 
 # a newer push to the same branch or tag replaces the run of an older one
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +45,7 @@ jobs:
     uses: ./.github/workflows/build.yml
 
   test:
-    name: Test host Android (${{ matrix.runtime }})
+    name: Android (${{ matrix.runtime }})
     runs-on: ubuntu-24.04
     needs:
       - unit
