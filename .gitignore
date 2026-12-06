@@ -145,3 +145,5 @@ vite.config.ts.timestamp-*
 frida-test-report.json
 
 .DS_Store
+# iOS Simulator target app (tests/target-apps/ios/Makefile)
+tests/target-apps/ios/build/

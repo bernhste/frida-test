@@ -68,34 +68,41 @@ describe("Value equality", () => {
 
   describe("Frida's data objects", () => {
     // QuickJS exposes the fields of Module and DebugSymbol as getters on their prototype, V8 as own properties: both
-    // must compare (and print) them alike.
-    const libc = () => Process.getModuleByName("libc.so");
+    // must compare (and print) them alike. Two modules of the platform's C library: getpid is in the first.
+    const [libcName, otherName] = Process.platform === "darwin" ? ["libsystem_kernel.dylib", "libsystem_c.dylib"] : ["libc.so", "libm.so"];
+    const escape = (name: string) => name.replace(/[.]/g, "\\.");
+    const libc = () => Process.getModuleByName(libcName);
+    const other = () => Process.getModuleByName(otherName);
     const symbolOf = (name: string) => DebugSymbol.fromAddress(libc().getExportByName(name));
 
     it("should compare Modules by their fields", () => {
       expect(libc()).toEqual(libc());
-      expect(libc()).not.toEqual(Process.getModuleByName("libm.so"));
-      expect(() => expect(libc()).toEqual(Process.getModuleByName("libm.so"))).toThrow();
-      expect({ list: [libc()] }).not.toEqual({ list: [Process.getModuleByName("libm.so")] });
-      expect(libc()).toMatchObject({ name: "libc.so", base: libc().base });
-      expect(libc()).not.toMatchObject({ name: "libm.so" });
+      expect(libc()).not.toEqual(other());
+      expect(() => expect(libc()).toEqual(other())).toThrow();
+      expect({ list: [libc()] }).not.toEqual({ list: [other()] });
+      expect(libc()).toMatchObject({ name: libcName, base: libc().base });
+      expect(libc()).not.toMatchObject({ name: otherName });
       expect([libc()]).toContainEqual(libc());
     });
     it("should compare DebugSymbols by their fields", () => {
       expect(symbolOf("getpid")).toEqual(symbolOf("getpid"));
       expect(symbolOf("getpid")).not.toEqual(symbolOf("getppid"));
-      expect(symbolOf("getpid")).toMatchObject({ moduleName: "libc.so" });
+      expect(symbolOf("getpid")).toMatchObject({ moduleName: libcName });
     });
     it("should not consider a Module equal to a DebugSymbol", () => {
       expect(libc() as unknown).not.toEqual(symbolOf("getpid"));
     });
     it("should print their fields in the diff of a failed comparison", () => {
       try {
-        expect(libc()).toEqual(Process.getModuleByName("libm.so"));
+        expect(libc()).toEqual(other());
       } catch (error) {
         const { expected, actual } = error as { expected?: string; actual?: string };
-        expect(actual).toMatch(/^Module \{\n {2}base: ptr\("0x[0-9a-f]+"\),\n {2}name: "libc\.so",\n {2}path: ".*libc\.so",\n {2}size: \d+,/);
-        expect(expected).toMatch(/name: "libm\.so"/);
+        expect(actual).toMatch(
+          new RegExp(
+            `^Module \\{\\n {2}base: ptr\\("0x[0-9a-f]+"\\),\\n {2}name: "${escape(libcName)}",\\n {2}path: ".*${escape(libcName)}",\\n {2}size: \\d+,`,
+          ),
+        );
+        expect(expected).toMatch(new RegExp(`name: "${escape(otherName)}"`));
         return;
       }
       throw new Error("expected the assertion to fail");

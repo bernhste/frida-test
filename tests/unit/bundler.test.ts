@@ -18,7 +18,16 @@ function collectSources(file: string, seen: Set<string> = new Set()): Set<string
 }
 
 /** Writes a Frida bundle like frida-compile's: a 📦 header, the code and a source map listing the sources. */
-const execFileSync = jest.fn((_cmd: string, args: string[], options: { cwd: string }) => {
+interface SpawnResult {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+const ok: SpawnResult = { status: 0, signal: null, stdout: "", stderr: "" };
+
+const spawnSync = jest.fn((_cmd: string, args: string[], options: { cwd: string }): SpawnResult => {
   const { writeFileSync } = require("node:fs") as typeof import("node:fs");
   const { relative } = require("node:path") as typeof import("node:path");
   const entrypoint = args[args.length - 3]; // [..., entrypoint, "-o", outfile]
@@ -28,12 +37,13 @@ const execFileSync = jest.fn((_cmd: string, args: string[], options: { cwd: stri
   const map = JSON.stringify({ version: 3, sources, mappings: "", names: [] });
   const header = `📦\n${Buffer.byteLength(code)} /agentRuntime.js\n${Buffer.byteLength(map)} /agentRuntime.js.map\n✄\n`;
   writeFileSync(outPath, `${header}${code}\n✄\n${map}`, "utf8");
-  return Buffer.from("");
+  return ok;
 });
 
-jest.mock("node:child_process", () => ({ execFileSync }));
+jest.mock("node:child_process", () => ({ spawnSync }));
 
-const { bundleAgent, listBundleSources, parseFridaBundle } = require("../../src/host/bundler.js") as typeof import("../../src/host/bundler.js");
+const { bundleAgent, describeCompileFailure, listBundleSources, parseFridaBundle } =
+  require("../../src/host/bundler.js") as typeof import("../../src/host/bundler.js");
 
 let root: string;
 let originalCwd: string;
@@ -50,7 +60,7 @@ beforeEach(async () => {
   await writeFile(join(root, "package.json"), JSON.stringify({ name: "fixture-project" }), "utf8");
   originalCwd = process.cwd();
   process.chdir(root);
-  execFileSync.mockClear();
+  spawnSync.mockClear();
 });
 
 afterEach(async () => {
@@ -67,10 +77,10 @@ describe("bundleAgent", () => {
     const suite = await writeFixture("a.test.ts", "// v1");
 
     const first = await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
 
     const second = await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1); // still 1 - cache hit, no recompile
+    expect(spawnSync).toHaveBeenCalledTimes(1); // still 1 - cache hit, no recompile
     expect(second).toBe(first);
   });
 
@@ -83,11 +93,11 @@ describe("bundleAgent", () => {
 
     await bundleAgent([suite]);
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
 
     await writeFixture("configs/strict.json", '{ "compilerOptions": { "strict": false } }');
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -101,11 +111,11 @@ describe("bundleAgent", () => {
 
     await bundleAgent([suite]);
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
 
     await writeFixture(file, "// v2");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
   });
 
   it("ignores TypeScript files under node_modules and dot-directories", async () => {
@@ -117,36 +127,36 @@ describe("bundleAgent", () => {
     await writeFixture("node_modules/dep/index.d.ts", "// new");
     await writeFixture(".git/hook.ts", "// new");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
   });
 
   it("recompiles when a test suite file's content changes", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
 
     await writeFixture("a.test.ts", "// v2");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
   });
 
   it("bypasses the cache when keep is set, so there is a fresh workdir to keep", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
 
     await bundleAgent([suite], { keep: true });
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
   });
 
   it("still writes a fresh cache entry after a keep-forced recompile", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
     await bundleAgent([suite], { keep: true });
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
 
     // a plain call right after should now hit the cache entry that the forced recompile just wrote
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
   });
 
   it("recompiles when a module that a suite imports changes, and hits the cache when nothing changed", async () => {
@@ -155,14 +165,14 @@ describe("bundleAgent", () => {
 
     await bundleAgent([suite]);
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(1); // unchanged: cache hit
+    expect(spawnSync).toHaveBeenCalledTimes(1); // unchanged: cache hit
 
     await writeFixture("helper.ts", "export const value = 2;");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2); // the helper changed: recompiled
+    expect(spawnSync).toHaveBeenCalledTimes(2); // the helper changed: recompiled
 
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2); // unchanged since: cache hit again
+    expect(spawnSync).toHaveBeenCalledTimes(2); // unchanged since: cache hit again
   });
 
   it("recompiles when a module that a suite imports is deleted", async () => {
@@ -172,7 +182,7 @@ describe("bundleAgent", () => {
 
     await rm(join(root, "helper.ts"));
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
   });
 
   it("tracks imported files under node_modules", async () => {
@@ -183,7 +193,7 @@ describe("bundleAgent", () => {
 
     await writeFixture("node_modules/dep/index.js", "export const v = 2;");
     await bundleAgent([suite]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
   });
 
   it("stores a manifest without the files of the temporary workdir", async () => {
@@ -205,9 +215,9 @@ describe("bundleAgent", () => {
   });
 
   it("does not cache a bundle whose sources can't be listed", async () => {
-    execFileSync.mockImplementationOnce((_cmd: string, args: string[]) => {
+    spawnSync.mockImplementationOnce((_cmd: string, args: string[]) => {
       require("node:fs").writeFileSync(args[args.length - 1], "// no header, no source map\n", "utf8");
-      return Buffer.from("");
+      return ok;
     });
     const warn = jest.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -215,7 +225,7 @@ describe("bundleAgent", () => {
       await bundleAgent([suite]);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("Could not list the source files of the agent bundle"));
       await bundleAgent([suite]);
-      expect(execFileSync).toHaveBeenCalledTimes(2);
+      expect(spawnSync).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }
@@ -227,7 +237,7 @@ describe("bundleAgent", () => {
 
     await bundleAgent([a]);
     await bundleAgent([b]);
-    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
   });
 
   it("cleans up the temporary workdir unless keep is set", async () => {
@@ -242,6 +252,71 @@ describe("bundleAgent", () => {
     // only the .gitignore and the persistent "bundles" cache dir should remain - the per-run
     // temp workdir (a random mkdtemp name) must have been cleaned up.
     expect(cacheEntries.sort()).toEqual([".gitignore", "bundles"]);
+  });
+
+  describe("when frida-compile fails", () => {
+    let stderr: jest.SpiedFunction<typeof process.stderr.write>;
+    const printed = () => stderr.mock.calls.map((c) => String(c[0])).join("");
+    beforeEach(() => {
+      stderr = jest.spyOn(process.stderr, "write").mockImplementation(() => true);
+    });
+    afterEach(() => stderr.mockRestore());
+
+    it("prints frida-compile's output to stderr, also when it succeeds", async () => {
+      spawnSync.mockImplementationOnce((cmd, args, options) => ({ ...spawnSync.getMockImplementation()!(cmd, args, options), stdout: "note" }));
+      await bundleAgent([await writeFixture("a.test.ts", "// v1")]);
+      expect(printed()).toBe("note\n");
+    });
+
+    it("explains a Frida binding built without its compiler backend", async () => {
+      const stderrOfCompile = "Error: Compiler backend disabled at build-time\n    at main (cli.js:1:1)\n";
+      spawnSync.mockImplementationOnce(() => ({ status: 1, signal: null, stdout: "", stderr: stderrOfCompile }));
+      const failure = bundleAgent([await writeFixture("a.test.ts", "// v1")]);
+      await expect(failure).rejects.toThrow(/built without its compiler backend.*Go >= 1\.26/s);
+      expect(printed()).toBe(stderrOfCompile);
+      // nothing is cached for the failed compile
+      spawnSync.mockClear();
+      await bundleAgent([join(root, "a.test.ts")]);
+      expect(spawnSync).toHaveBeenCalledTimes(1);
+    });
+
+    it("says how it failed when the output has no known cause", async () => {
+      spawnSync.mockImplementationOnce(() => ({
+        status: 2,
+        signal: null,
+        stdout: "a.test.ts(1,1): error TS2304: Cannot find name 'x'.\n",
+        stderr: "",
+      }));
+      await expect(bundleAgent([await writeFixture("a.test.ts", "x")])).rejects.toThrow(
+        /frida-compile failed .* it exited with code 2 \(see its output above\)$/,
+      );
+      expect(printed()).toContain("error TS2304");
+    });
+
+    it("passes on why it could not be started", async () => {
+      const error = Object.assign(new Error("spawn npx ENOENT"), { code: "ENOENT" });
+      spawnSync.mockImplementationOnce(() => ({ status: null, signal: null, stdout: "", stderr: "", error }));
+      const failure = bundleAgent([await writeFixture("a.test.ts", "// v1")]);
+      await expect(failure).rejects.toThrow(/could not be started: spawn npx ENOENT \(it printed nothing\)$/);
+      await expect(failure).rejects.toMatchObject({ cause: error });
+      expect(stderr).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("describeCompileFailure", () => {
+  const base = { entrypointPath: "/w/agentRuntime.ts", testSuitePaths: ["a.test.ts"], output: "", status: 1, signal: null };
+
+  it("names the signal that killed frida-compile", () => {
+    expect(describeCompileFailure({ ...base, status: null, signal: "SIGKILL", output: "x" })).toBe(
+      'frida-compile failed for entrypoint "/w/agentRuntime.ts" with suites [a.test.ts]: it was killed by SIGKILL (see its output above)',
+    );
+  });
+
+  it("recognises the missing compiler backend anywhere in the output", () => {
+    expect(describeCompileFailure({ ...base, output: "frida-compile\nError: Compiler backend disabled at build-time" })).toMatch(
+      /^frida-compile can't compile the test agent: the installed Frida binding .* without its compiler backend/,
+    );
   });
 });
 

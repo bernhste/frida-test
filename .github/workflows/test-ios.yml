@@ -1,0 +1,188 @@
+name: Test frida-test iOS Simulator
+
+# frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator, on QuickJS. Suites that need
+# Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
+# Simulator's apps can't be, so they run on Android only (test.yml).
+on:
+  push:
+    # only changes to what the tests use boot the simulator
+    paths: &paths
+      - src/**
+      - bin/**
+      - tests/integration/suites/**
+      - tests/target-apps/ios/**
+      - package.json
+      - package-lock.json
+      - tsconfig*.json
+      - .github/workflows/test-ios.yml
+      - .github/workflows/build-frida-ios-simulator.yml
+      - .github/actions/use-frida-ios-simulator/**
+      - .github/scripts/ios/**
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer push to the same branch or tag replaces the run of an older one
+concurrency:
+  group: test-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # the bundle ID of tests/target-apps/ios/Makefile
+  FRIDA_TEST_APP: org.frida-test.target
+
+jobs:
+  # temporary, see the header of build-frida-ios-simulator.yml
+  build-frida-ios-simulator:
+    # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    uses: ./.github/workflows/build-frida-ios-simulator.yml
+
+  # The target app is built into the cache; macOS runners are scarce, so a Linux job looks it up first and the build only
+  # runs when tests/target-apps/ios/ or this workflow changed.
+  look-up-target-app-ios:
+    name: Look up cached iOS target app
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      cache-hit: ${{ steps.lookup.outputs.cache-hit }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Compute cache key
+        id: key
+        run: echo "key=target-app-ios-${{ hashFiles('tests/target-apps/ios/**', '.github/workflows/test-ios.yml') }}" >> "$GITHUB_OUTPUT"
+
+      # enableCrossOsArchive: the app is cached on macOS
+      - name: Look up cached app
+        id: lookup
+        uses: actions/cache/restore@v5
+        with:
+          path: tests/target-apps/ios/dist
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+          enableCrossOsArchive: true
+
+  build-target-app-ios:
+    name: Build iOS target app
+    needs: look-up-target-app-ios
+    if: needs.look-up-target-app-ios.outputs.cache-hit != 'true'
+    # Apple silicon: the app is arm64
+    runs-on: macos-15
+    # the Xcode of the build and of the tests, whose simulator runtimes must match; macos-15 defaults to Xcode 16
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build the target app
+        working-directory: tests/target-apps/ios
+        run: make build
+
+      - name: Cache the target app
+        uses: actions/cache/save@v5
+        with:
+          path: tests/target-apps/ios/dist
+          key: ${{ needs.look-up-target-app-ios.outputs.key }}
+          enableCrossOsArchive: true
+
+  test:
+    name: Test host iOS Simulator (qjs)
+    runs-on: macos-15
+    needs:
+      - build-frida-ios-simulator
+      - look-up-target-app-ios
+      - build-target-app-ios
+    # build-target-app-ios is skipped on a cache hit
+    if: >-
+      !cancelled() && needs.build-frida-ios-simulator.result == 'success' &&
+      needs.look-up-target-app-ios.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-target-app-ios.result)
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: "./package-lock.json"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # temporary: Frida with the fix for attaching to the simulator's apps, frida-test as root, see
+      # build-frida-ios-simulator.yml
+      - name: Use Frida for the iOS Simulator
+        uses: ./.github/actions/use-frida-ios-simulator
+        with:
+          cache-key: ${{ needs.build-frida-ios-simulator.outputs.cache-key }}
+
+      - name: Restore the target app
+        uses: actions/cache/restore@v5
+        with:
+          path: tests/target-apps/ios/dist
+          key: ${{ needs.look-up-target-app-ios.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Boot simulator
+        timeout-minutes: 15
+        run: bash .github/scripts/ios/boot-simulator.sh
+
+      - name: Install the target app in the simulator
+        working-directory: tests/target-apps/ios
+        run: make install
+
+      # attaching to the simulator's app needs the developer tools' debugging rights of the _developer group
+      - name: Allow debugging
+        run: |
+          sudo DevToolsSecurity -enable
+          sudo dseditgroup -o edit -a "$(whoami)" -t user _developer
+
+      # launches the app in the booted simulator and attaches to its PID; frida-test aborts after 600 s (its -t)
+      - name: Run tests
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          npm run test:integration:suites:ios:simulator -- -o test-results.json 2>&1 | tee test-output-ios.log
+
+      - name: Summarize test results
+        if: always()
+        run: |
+          [ -f test-output-ios.log ] || exit 0
+          {
+            echo "### Test host iOS Simulator (qjs)"
+            echo '```'
+            cat test-output-ios.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # the target app's crash report, e.g. when Frida's agent crashed it (its process is named MASTestApp)
+      - name: Collect crash reports
+        if: failure()
+        timeout-minutes: 5
+        run: bash .github/scripts/ios/crash-report.sh MASTestApp crash-reports || true
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-ios-simulator
+          path: |
+            test-results.json
+            test-output-ios.log
+            crash-reports/
+          if-no-files-found: ignore

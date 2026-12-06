@@ -1,5 +1,5 @@
 import { createHash, type Hash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -357,6 +357,41 @@ async function prepareTypeCheckConfig(projectRoot: string, workDir: string): Pro
   await writeFile(path.join(workDir, "tsconfig.json"), JSON.stringify(scratchConfig, null, 2), "utf8");
 }
 
+export interface CompileFailure {
+  entrypointPath: string;
+  testSuitePaths: string[];
+  /** What frida-compile printed, stdout and stderr. */
+  output: string;
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  /** Set when frida-compile could not be started at all. */
+  error?: Error;
+}
+
+/**
+ * The error of a failed frida-compile run. A Frida binding built without its compiler backend (frida-core's
+ * `compiler_backend` option, which is silently disabled when the build finds no Go >= 1.26) fails with only "Compiler
+ * backend disabled at build-time", which says nothing about what to do; that case is explained.
+ */
+export function describeCompileFailure(failure: CompileFailure): string {
+  if (failure.output.includes("Compiler backend disabled")) {
+    return (
+      "frida-compile can't compile the test agent: the installed Frida binding (frida_binding.node of the frida package) " +
+      "was built without its compiler backend, which frida-compile needs. A Frida built from source has it only if Go >= 1.26 " +
+      "was found at build time: rebuild it with Go >= 1.26 (and -Dfrida-core:compiler_backend=enabled, so a missing Go " +
+      "fails the build), or install a released frida from npm."
+    );
+  }
+  const how =
+    failure.error !== undefined
+      ? `could not be started: ${failure.error.message}`
+      : failure.signal !== null
+        ? `was killed by ${failure.signal}`
+        : `exited with code ${failure.status}`;
+  const details = failure.output.trim() === "" ? "it printed nothing" : "see its output above";
+  return `frida-compile failed for entrypoint "${failure.entrypointPath}" with suites [${failure.testSuitePaths.join(", ")}]: it ${how} (${details})`;
+}
+
 export async function bundleAgent(testSuitePaths: string[], options: BundleAgentOptions = {}): Promise<string> {
   const { keep = false } = options;
 
@@ -409,16 +444,23 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
 
     const args = fridaCompile.useLocal ? [entrypointPath, "-o", outfilePath] : ["frida-compile", entrypointPath, "-o", outfilePath];
 
-    try {
-      execFileSync(fridaCompile.path, args, {
-        cwd: workDir,
-        shell: process.platform === "win32",
-        stdio: "inherit",
-      });
-    } catch (err) {
+    // Captured rather than inherited, so the error below can tell why it failed, and printed to stderr once it ends, where
+    // it stays out of stdout's ndjson records (--reporter ndjson) and of a bundle printed by frida-test-compile.
+    const result = spawnSync(fridaCompile.path, args, {
+      cwd: workDir,
+      shell: process.platform === "win32",
+      stdio: ["inherit", "pipe", "pipe"],
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    if (output !== "") process.stderr.write(output.endsWith("\n") ? output : `${output}\n`);
+    if (result.error !== undefined || result.status !== 0) {
       throw new Error(
-        `frida-compile failed for entrypoint "${entrypointPath}" with suites [${testSuitePaths.join(", ")}] (see compiler output above for details)`,
-        { cause: err },
+        describeCompileFailure({ entrypointPath, testSuitePaths, output, status: result.status, signal: result.signal, error: result.error }),
+        {
+          cause: result.error,
+        },
       );
     }
 

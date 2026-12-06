@@ -12,6 +12,8 @@ let err: jest.SpiedFunction<typeof console.log>;
 const out = (spy: typeof log) => spy.mock.calls.map((c) => c.join(" ")).join("\n");
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 const strip = (s: string) => s.replace(ANSI, "");
+/** What was printed under the suite's header and its one test's line: the test's error, diff and stack frames. */
+const errorOf = (spy: typeof log) => strip(out(spy)).split("\n").slice(2).join("\n");
 
 beforeEach(() => {
   log = jest.spyOn(console, "log").mockImplementation(() => {});
@@ -37,12 +39,42 @@ describe("printTestSuiteResult", () => {
       },
     };
     printTestSuiteResult(suite);
-    const lines = log.mock.calls.map((c) => c[0]);
-    expect(lines[0]).toBe(`${STATUS_SYMBOLS.failed} Test suite "s" failed:`);
-    expect(lines[1]).toBe(`  ${STATUS_SYMBOLS.failed} root (5ms)`);
-    expect(lines).toContain(`    ${STATUS_SYMBOLS.passed} ok (1ms)`);
-    expect(lines).toContain(`    ${STATUS_SYMBOLS.failed} bad (2ms)`);
-    expect(err.mock.calls.map((c) => c[0])).toEqual(["      Error: boom", "      a\n      b"]);
+    expect(out(log)).toBe(
+      [
+        `${STATUS_SYMBOLS.failed} Test suite "s" failed:`,
+        `  ${STATUS_SYMBOLS.failed} root (5ms)`,
+        `    ${STATUS_SYMBOLS.passed} ok (1ms)`,
+        `    ${STATUS_SYMBOLS.failed} bad (2ms)`,
+        "      Error: boom",
+        "      a",
+        "      b",
+      ].join("\n"),
+    );
+  });
+
+  it("prints a suite as one block to stdout, its errors included, so merged CI logs keep them under their test", () => {
+    const failing = (name: string) => ({
+      name,
+      status: "failed" as const,
+      durationMs: 1,
+      error: { message: `${name} broke`, stack: "at f (a.ts:1:1)" },
+    });
+    printTestSuiteResult({
+      name: "s",
+      status: "failed",
+      testResult: {
+        name: "root",
+        status: "failed",
+        durationMs: 2,
+        children: [failing("first"), { name: "ok", status: "passed", durationMs: 1 }, failing("second")],
+      },
+    });
+    expect(err).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+    const lines = strip(out(log)).split("\n");
+    expect(lines.indexOf("      Error: first broke")).toBe(lines.indexOf(`    ${STATUS_SYMBOLS.failed} first (1ms)`) + 1);
+    expect(lines.indexOf("      Error: second broke")).toBe(lines.indexOf(`    ${STATUS_SYMBOLS.failed} second (1ms)`) + 1);
+    expect(lines.indexOf(`    ${STATUS_SYMBOLS.passed} ok (1ms)`)).toBeLessThan(lines.indexOf(`    ${STATUS_SYMBOLS.failed} second (1ms)`));
   });
 
   it("prints a diff under a failed comparison", () => {
@@ -56,20 +88,20 @@ describe("printTestSuiteResult", () => {
         error: { message: "Expected 1 to be 2", matcher: "toBe", expected: "2", actual: "1" },
       },
     });
-    expect(strip(out(err))).toContain("    Error: Expected 1 to be 2\n    - Expected\n    + Received\n\n    - 2\n    + 1");
+    expect(errorOf(log)).toContain("    Error: Expected 1 to be 2\n    - Expected\n    + Received\n\n    - 2\n    + 1");
   });
 
   it("prints the message once: the stack's lines that repeat it are left out", () => {
     const message = "Expected {\n  a: 1\n} to equal {\n  a: 2\n}";
     const frames = "    at compare (matchers.ts:201:49)\n    at x.test.ts:7:85";
     for (const header of ["Error", "AssertionError"]) {
-      err.mockClear();
+      log.mockClear();
       printTestSuiteResult({
         name: "s",
         status: "failed",
         testResult: { name: "t", status: "failed", durationMs: 1, error: { message, stack: `${header}: ${message}\n${frames}` } },
       });
-      const printed = strip(out(err));
+      const printed = errorOf(log);
       expect(printed.split("to equal")).toHaveLength(2);
       expect(printed).toBe(
         "    Error: Expected {\n  a: 1\n} to equal {\n  a: 2\n}\n" + "        at compare (matchers.ts:201:49)\n" + "        at x.test.ts:7:85",
@@ -88,7 +120,7 @@ describe("printTestSuiteResult", () => {
         error: { message: "Expected 1 to be 2", stack: "AssertionError: Expected 1 to be 2\n    at f (a.test.ts:1:1)", expected: "2", actual: "1" },
       },
     });
-    expect(strip(out(err))).toBe("    Error: Expected 1 to be 2\n    - Expected\n    + Received\n\n    - 2\n    + 1\n        at f (a.test.ts:1:1)");
+    expect(errorOf(log)).toBe("    Error: Expected 1 to be 2\n    - Expected\n    + Received\n\n    - 2\n    + 1\n        at f (a.test.ts:1:1)");
   });
 
   it("keeps a stack that does not start with the message, and prints nothing for one that is only the message", () => {
@@ -97,14 +129,14 @@ describe("printTestSuiteResult", () => {
       status: "failed",
       testResult: { name: "t", status: "failed", durationMs: 1, error: { message: "boom", stack: "something else\n    at f (a.ts:1:1)" } },
     });
-    expect(strip(out(err))).toBe("    Error: boom\n    something else\n        at f (a.ts:1:1)");
-    err.mockClear();
+    expect(errorOf(log)).toBe("    Error: boom\n    something else\n        at f (a.ts:1:1)");
+    log.mockClear();
     printTestSuiteResult({
       name: "s",
       status: "failed",
       testResult: { name: "t", status: "failed", durationMs: 1, error: { message: "boom", stack: "Error: boom" } },
     });
-    expect(strip(out(err))).toBe("    Error: boom");
+    expect(errorOf(log)).toBe("    Error: boom");
   });
 
   it("warns when a non-skipped suite has no results", () => {

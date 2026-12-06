@@ -4,7 +4,7 @@
 // - with --reporter ndjson, streams one JSON record per line to stdout, and prints for people to stderr,
 // - reports where each test was declared and what it logged, in the records and the JSON report,
 // - reports the expected and received values of a failed comparison, without the undefined properties toEqual ignores,
-//   and prints their diff,
+//   and prints their diff with the results to stdout, under the failed test,
 // - reports and prints error stacks with paths relative to the current directory, like `location.file`, and prints a
 //   failure's message only once.
 //
@@ -71,7 +71,7 @@ const cases = [
   [
     "reports where each test was declared, what it logged, and the diff of a failed comparison",
     async () => {
-      const { code, stderr, report } = await runCli([fixture]);
+      const { code, stdout, stderr, report } = await runCli([fixture]);
       assert.equal(code, 1, "expected exit code 1: a test fails on purpose");
       assert.deepEqual(findTest(report, "logs from the test"), {
         name: "logs from the test",
@@ -88,14 +88,17 @@ const cases = [
       assert.equal(failed.error.matcher, "toEqual");
       assert.equal(failed.error.expected, '{\n  host: "example.org",\n  pins: [\n    "a",\n    "c",\n  ],\n}');
       assert.equal(failed.error.actual, '{\n  host: "example.org",\n  pins: [\n    "a",\n    "b",\n  ],\n}');
-      // Errors, and their diffs, are printed to stderr.
-      assert.match(stderr, /- Expected\n\s*\+ Received/);
-      assert.match(stderr, /-\s+"c",\n\s*\+\s+"b",/);
+      // Errors, and their diffs, are printed to stdout with the results, right under their test: CI logs merge stdout
+      // and stderr in no fixed order.
+      assert.match(stdout, /- Expected\n\s*\+ Received/);
+      assert.match(stdout, /-\s+"c",\n\s*\+\s+"b",/);
+      assert.match(stdout, /fails with a diff \(\d+ms\)\n\s+Error: Expected \{/, "the error follows its test's line");
+      assert.doesNotMatch(stderr, /Expected|Received/, "stderr is left to frida-test's own warnings");
 
       const values = findTest(report, "diffs only what toEqual compares");
       assert.equal(values.error.expected, '{\n  type: "int",\n  value: 43,\n}');
       assert.equal(values.error.actual, '{\n  type: "int",\n  value: 42,\n}');
-      assert.doesNotMatch(stderr, /name: undefined/, "the diff must not show the undefined property toEqual ignores");
+      assert.doesNotMatch(stdout, /name: undefined/, "the diff must not show the undefined property toEqual ignores");
 
       // The test's own frame in the stack has the same path as its location, in the report and in the output.
       const testFrame = new RegExp(`^\\s+at .*?\\(?${fixture.replace(/[.\\/]/g, "\\$&")}:10:\\d+\\)?$`, "m");
@@ -103,8 +106,8 @@ const cases = [
       assert.doesNotMatch(failed.error.stack, /\(\.\.\/|at \.\.\//, `no frame may keep a source-map path:\n${failed.error.stack}`);
       // The report's stack still starts with the error's message; the output prints the message once.
       assert.ok(failed.error.stack.includes(failed.error.message), "the JSON report's stack keeps its message");
-      assert.match(stderr, testFrame);
-      assert.equal(stderr.split(" to equal ").length, 3, "each failure's message is printed once, not again with its stack");
+      assert.match(stdout, testFrame);
+      assert.equal(stdout.split(" to equal ").length, 3, "each failure's message is printed once, not again with its stack");
     },
   ],
   [

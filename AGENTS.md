@@ -43,6 +43,7 @@ The split is by what a test needs, not by how much of the tool it covers: **unit
 - **Run all Android integration tests** (suites, then CLI checks): `npm run test:integration:android`
 - **Run only the agent suites**: `npm run test:integration:suites:android`
 - **Run only the CLI checks**: `npm run test:integration:cli:android`
+- **Run the agent suites in the iOS Simulator** (macOS, booted simulator with the target app of `tests/target-apps/ios/` installed): `npm run test:integration:suites:ios:simulator`. Suites must skip what needs Android (e.g. `Java.available ? describe : describe.skip`) and pick platform modules by `Process.platform`. CI: `.github/workflows/test-ios.yml`, which runs as root with a Frida built from source until a release can attach to the Simulator's apps (see `.github/workflows/build-frida-ios-simulator.yml`).
 
 ## Coding & Maintenance Conventions
 

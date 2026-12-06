@@ -275,6 +275,13 @@ describe("Basic Matcher", () => {
         expect({} as unknown as { length: number }).toHaveLength(0);
       }).toThrow();
     });
+    it("should print only the first items of a long array in its message", () => {
+      const names = Array.from({ length: 1258 }, (_, i) => `export_${i}`);
+      expect(() => expect(names).toHaveLength(3)).toThrow(
+        /^Expected \[\n {2}"export_0",\n[^]*\n {2}"export_99",\n {2}… 1158 more,\n\] to have length 3 but got 1258$/,
+      );
+      expect(() => expect(names).toContain("missing")).toThrow("… 1158 more");
+    });
   });
 
   describe("toHaveProperty", () => {

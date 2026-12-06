@@ -22,39 +22,46 @@ export function stackFrames(stack: string, message: string): string {
   return stack;
 }
 
-function printTestResult(node: TestResult, depth: number = 0): void {
+function formatTestResult(node: TestResult, depth: number, lines: string[]): void {
   const indent = "  ".repeat(depth);
   const symbol = STATUS_SYMBOLS[node.status] || "?";
 
-  console.log(`${indent}${symbol} ${node.name} (${node.durationMs}ms)`);
+  lines.push(`${indent}${symbol} ${node.name} (${node.durationMs}ms)`);
 
   if (node.error) {
     const errorIndent = "  ".repeat(depth + 1);
-    console.error(`${errorIndent}Error: ${node.error.message}`);
+    lines.push(`${errorIndent}Error: ${node.error.message}`);
     const diff = formatErrorDiff(node.error);
     if (diff.length > 0) {
-      console.error(diff.map((line) => (line === "" ? "" : `${errorIndent}${line}`)).join("\n"));
+      lines.push(diff.map((line) => (line === "" ? "" : `${errorIndent}${line}`)).join("\n"));
     }
     const frames = node.error.stack ? stackFrames(node.error.stack, node.error.message) : "";
     if (frames) {
-      console.error(`${errorIndent}${frames.replace(/\n/g, `\n${errorIndent}`)}`);
+      lines.push(`${errorIndent}${frames.replace(/\n/g, `\n${errorIndent}`)}`);
     }
   }
 
-  if (node.children && node.children.length > 0) {
-    for (const child of node.children) {
-      printTestResult(child, depth + 1);
-    }
+  for (const child of node.children ?? []) {
+    formatTestResult(child, depth + 1, lines);
   }
 }
 
-export function printTestSuiteResult(suite: TestSuiteResult): void {
+/** A suite's header and its tree of results, each failed test followed by its error, diff and stack frames. */
+export function formatTestSuiteResult(suite: TestSuiteResult): string {
   const symbol = STATUS_SYMBOLS[suite.status] || "?";
-  console.log(`${symbol} Test suite "${suite.name}" ${suite.status}:`);
+  const lines = [`${symbol} Test suite "${suite.name}" ${suite.status}:`];
+  if (suite.testResult) formatTestResult(suite.testResult, 1, lines);
+  return lines.join("\n");
+}
 
-  if (suite.testResult) {
-    printTestResult(suite.testResult, 1);
-  } else if (suite.status !== "skipped") {
+/**
+ * Prints a suite as one block to stdout, errors included: printed to stdout and stderr, which CI logs merge in no fixed
+ * order, an error could show up above its suite's header or between unrelated tests. stderr is left to the logger's
+ * warnings. (With `--reporter ndjson`, `console.log` writes to stderr, so the block stays in one piece there too.)
+ */
+export function printTestSuiteResult(suite: TestSuiteResult): void {
+  console.log(formatTestSuiteResult(suite));
+  if (!suite.testResult && suite.status !== "skipped") {
     logger.warn(`No results for test suite "${suite.name}".`);
   }
 }
