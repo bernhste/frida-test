@@ -86,7 +86,7 @@ jobs:
 
       # frida-node's build finds Node.js on the PATH: the version the tests run with
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: "26"
 
