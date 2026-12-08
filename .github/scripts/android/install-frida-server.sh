@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Download and setup frida-server matching the installed Node frida version. The binary is cached by the
-# calling workflow (keyed on FRIDA_VERSION), so most runs skip the GitHub releases download entirely.
 FRIDA_VERSION=$(node -p "require('./node_modules/frida/package.json').version")
 echo "Frida version: $FRIDA_VERSION"
 
@@ -22,8 +20,6 @@ fi
 
 adb push "$CACHED_BINARY" /data/local/tmp/frida-server
 adb shell "chmod 755 /data/local/tmp/frida-server"
-
-# Start frida-server in background
 adb shell "nohup /data/local/tmp/frida-server >/data/local/tmp/frida.log 2>&1 </dev/null &"
 
 sleep 2

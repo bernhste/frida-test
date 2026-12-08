@@ -116,8 +116,7 @@ describe("startWatchLoop", () => {
     let callCount = 0;
     const runAndReport = jest.fn(() => {
       callCount++;
-      // only the first call blocks (to simulate "a run in progress"); any coalesced follow-up
-      // run resolves immediately so stop() (which now waits for an in-flight cycle) can return.
+      // Block only the first run so stop() doesn't hang on the coalesced follow-up.
       return callCount === 1 ? new Promise<void>((resolve) => (resolveFirstRun = resolve)) : Promise.resolve();
     });
 
@@ -131,19 +130,17 @@ describe("startWatchLoop", () => {
 
     try {
       await writeFile(join(root, "a.test.ts"), "2");
-      await waitFor(100); // let the first cycle start and block inside runAndReport
+      await waitFor(100);
 
-      // two more changes arrive while the first run is still in progress
       await writeFile(join(root, "a.test.ts"), "3");
       await waitFor(50);
       await writeFile(join(root, "a.test.ts"), "4");
       await waitFor(100);
 
-      expect(runAndReport).toHaveBeenCalledTimes(1); // still only the first run so far
+      expect(runAndReport).toHaveBeenCalledTimes(1);
       resolveFirstRun();
       await waitFor(300);
 
-      // exactly one follow-up run, not one per coalesced change
       expect(runAndReport).toHaveBeenCalledTimes(2);
     } finally {
       await loop.stop();

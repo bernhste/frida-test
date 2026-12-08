@@ -66,9 +66,6 @@ describe("Basic Matcher", () => {
       }).toThrow();
     });
     it("should not let one element in the expected Set satisfy two different elements in the actual Set", () => {
-      // Regression test: a naive "every element of A has some match in B" comparison can let a
-      // single element of B be reused to satisfy two distinct (but deep-equal-shaped) elements of
-      // A, wrongly reporting two structurally different Sets as equal.
       expect(() => {
         expect(new Set([{ x: 1 }, { x: 1 }])).toEqual(new Set([{ x: 1 }, { x: 2 }]));
       }).toThrow();
@@ -332,8 +329,6 @@ describe("Basic Matcher", () => {
       expect([1, 2, 3]).toContain(2);
     });
     it("should use strict equality, not deep equality, for object items", () => {
-      // Matches Jest: toContain checks array items with ===; a structurally-equal but
-      // distinct object does not count. toContainEqual below is the deep-equality version.
       expect(() => {
         expect([{ a: 1 }, { b: 2 }]).toContain({ a: 1 });
       }).toThrow();

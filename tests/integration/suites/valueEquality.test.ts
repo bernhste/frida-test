@@ -1,6 +1,4 @@
 /// <reference types="../../../src/agent-runtime/globals.d.ts" />
-// Deep equality of values without own enumerable keys (Frida's NativePointer, Int64 and UInt64, binary data, errors):
-// they must be compared by value, not as empty objects, by every matcher that compares deeply.
 
 const bytes = (...values: number[]): ArrayBuffer => new Uint8Array(values).buffer;
 
@@ -67,8 +65,6 @@ describe("Value equality", () => {
   });
 
   describe("Frida's data objects", () => {
-    // QuickJS exposes the fields of Module and DebugSymbol as getters on their prototype, V8 as own properties: both
-    // must compare (and print) them alike. Two modules of the platform's C library: getpid is in the first.
     const [libcName, otherName] = Process.platform === "darwin" ? ["libsystem_kernel.dylib", "libsystem_c.dylib"] : ["libc.so", "libm.so"];
     const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const libc = () => Process.getModuleByName(libcName);
@@ -110,8 +106,7 @@ describe("Value equality", () => {
   });
 
   describe("ObjC objects", () => {
-    // frida-objc-bridge can't run on Android: this stands in for an ObjC.Object, a Proxy with the same shape (its
-    // `handle`, `$kind` and `$className`, and `equals()` comparing handles), and every method as an own key.
+    // Fake an ObjC.Object wrapper shape so this suite can also run on Android without frida-objc-bridge.
     const objcObject = (address: number, className = "NSString") => ({
       handle: ptr(address),
       $kind: "instance",

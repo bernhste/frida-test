@@ -1,23 +1,17 @@
 #!/usr/bin/env bash
-# Prints the crash report of a process of the Mac or of the iOS Simulator: its exception and the frames of the crashed
-# thread, then the whole report in a collapsed group. $1 is the process's PID (e.g. 4858) or name (e.g. MASTestApp),
-# $2 an optional folder to copy the report to, e.g. for a workflow artifact.
-# ReportCrash writes the report a few seconds after the crash, so this waits for it, up to REPORT_TIMEOUT seconds.
 set -uo pipefail
 
 PROCESS="$1"
 COPY_TO="${2:-}"
 REPORT_TIMEOUT=60
 
-# the Mac's reports of the user and of the system, and the simulators' own
 REPORT_DIRS=(
   "$HOME/Library/Logs/DiagnosticReports"
   /Library/Logs/DiagnosticReports
   "$HOME"/Library/Developer/CoreSimulator/Devices/*/data/Library/Logs/CrashReporter
 )
 
-# .ips: a JSON header line, then the JSON report with e.g. `"pid" : 4858,` and `"procName" : "MASTestApp",`;
-# .crash: text with e.g. `Process:  MASTestApp [4858]`
+# Match both JSON .ips and legacy text .crash headers.
 if [[ "$PROCESS" =~ ^[0-9]+$ ]]; then
   pattern="\"pid\" ?: ?$PROCESS,|^Process: .*\\[$PROCESS\\]"
 else
@@ -50,9 +44,8 @@ for frame in thread.get("frames", [])[:40]:
 '
 
 reports=()
+# ReportCrash writes asynchronously to a hidden temp file before renaming; /Library/Logs requires root.
 for _ in $(seq "$REPORT_TIMEOUT"); do
-  # sudo: the system's folder isn't readable by every user. ReportCrash writes a report to a hidden file first, e.g.
-  # `.MASTestApp-2026-12-05-231953.ips`, and renames it when done, so hidden files are skipped.
   while IFS= read -r report; do
     reports+=("$report")
   done < <(sudo -n find "${REPORT_DIRS[@]}" -type f \( -name '*.ips' -o -name '*.crash' \) ! -name '.*' -mmin -60 2>/dev/null |

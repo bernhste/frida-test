@@ -1,4 +1,3 @@
-// runner.ts
 import type { Crash, Device, LogLevel, Message, Script, ScriptRuntime, Session, SessionDetachReason, SessionOptions } from "frida";
 import { getProjectRoot } from "./bundler.js";
 import { logger } from "./logger.js";
@@ -23,50 +22,31 @@ import { resolveLocation, resolveLocations, TestOutputCollector, type OutputCurs
 
 export type AgentRuntime = "qjs" | "v8";
 
-/**
- * What happens during a run, as it happens, for reporters that stream it (`--reporter ndjson`). Paths hold the names
- * from the suite's top-level node down to the test; locations and output are as in the run's results.
- */
 export type RunEvent =
   | { type: "plan"; suites: PlannedSuite[] }
   | { type: "suite-start"; name: string }
   | { type: "test-start"; suite: string; path: string[]; location?: SourceLocation }
-  /** A line the agent logged. `step` and `path` tell what was running, when anything was. */
   | { type: "output"; level: string; text: string; suite?: string; path?: string[]; step?: StepKind; location?: SourceLocation }
-  /** A test finished: one per test that ran, and, when its suite finishes, one per test of it that did not run. */
   | { type: "test"; suite: string; path: string[]; result: TestResult }
   | { type: "suite"; result: TestSuiteResult };
 
 export interface TestRunnerOptions {
-  /** GumJS runtime to load the agent into; Frida's default (QuickJS) when unset. */
   runtime?: AgentRuntime;
-  /**
-   * `--pause`: keep a spawned target paused after the agent loads, until a test calls `fridaTest.resume()`; it is
-   * resumed once the run ends if no test did. Has no effect on an attached target.
-   */
   pause?: boolean;
-  /** Options to attach with (`--realm`, `--exceptor`, `--disable-exit-monitor`, ...); Frida's defaults when unset. */
   session?: SessionOptions;
-  /** How long past a step's own timeout the host waits for the agent before declaring its thread blocked. */
   watchdogGraceMs?: number;
-  /** Run only the tests whose full name matches this regular expression (see `RunOptions.testNamePattern`). */
   testNamePattern?: string;
-  /** Called with each event of a run, as it happens. */
   onEvent?: (event: RunEvent) => void;
-  /** Directory the agent's test file paths are relative to (see `resolveSourceFile`); the project root by default. */
   projectRoot?: string;
 }
 
 export const DEFAULT_WATCHDOG_GRACE_MS = 5000;
-// After the script dies mid-run, how long to wait for the session's `detached` signal (which carries the reason and
-// any crash report) before reporting the crash without it.
+// Grace window after script.destroyed for session.detached to arrive with crash details.
 const DETACH_REPORT_WAIT_MS = 1000;
-// Killing or detaching from a target whose agent thread is blocked must not hang the CLI.
 const ABORT_CLEANUP_TIMEOUT_MS = 5000;
-// The longest delay setTimeout() keeps; a longer one fires at once.
+// Node's setTimeout overflows past 2^31 - 1 ms.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** Whether `promise` settled within `ms`, either way. */
 async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const gaveUp = new Promise<false>((resolve) => {
@@ -90,7 +70,6 @@ export class TestRunner {
   private readonly results: TestSuiteResult[] = [];
   private fatalError?: Error;
   private resumed = false;
-  /** Set while `runTests()` is waiting on the agent. */
   private activeRun?: {
     tracker: RunTracker;
     abort: (abort: RunAbort) => void;
@@ -120,25 +99,16 @@ export class TestRunner {
     return this.initialized;
   }
 
-  /** The last run was aborted (crash or blocked agent), so the target can't take another agent. */
   get isTargetLost(): boolean {
     return this.lost;
   }
 
-  /**
-   * A session to an attached target whose agent thread is blocked could not be detached, and keeps the Node.js event loop
-   * alive: the CLI has to exit explicitly.
-   */
+  // Detach timed out on a blocked attached target, leaving a Frida handle keeping Node's event loop alive.
   get hasAbandonedSession(): boolean {
     return this.abandoned;
   }
 
-  /**
-   * Creates and loads a script, failing with the agent's own error if it threw while loading (e.g. a
-   * suite that touches `ObjC.classes` at the top level on Android). Frida reports such an exception as
-   * an `error` message, not as a rejected `load()`, so without this check the failure would only
-   * surface later as "unable to find method 'runTests'" because `rpc.exports` was never set.
-   */
+  // Frida reports load-time exceptions via script.message ("error") rather than rejecting script.load().
   private async createAndLoadScript(session: Session, bundle: string): Promise<Script> {
     const { runtime } = this.options;
     const script =
@@ -146,14 +116,12 @@ export class TestRunner {
     script.message.connect((message, data) => this.onMessage(script, message, data));
     const printLog = script.logHandler;
     script.logHandler = (level: LogLevel, text: string): void => {
-      // What a test logs is printed as it is otherwise: escape sequences in it would reach the terminal.
       const safeText = escapeControlChars(text);
       this.onLog(level, safeText);
       printLog(level, safeText);
     };
     script.destroyed.connect(() => {
       this.fatalError ??= new Error("Script was destroyed unexpectedly");
-      // The RPC call fails as soon as the script is gone; give the session's `detached` signal a moment to say why.
       if (this.activeRun && this.crashReportTimer === undefined) {
         this.crashReportTimer = setTimeout(
           () => this.abortRun({ reason: "crashed", message: "the agent script was destroyed while the test ran" }),
@@ -169,11 +137,6 @@ export class TestRunner {
     return script;
   }
 
-  /**
-   * Attaches to the target and loads the agent bundle (by default the one passed to the
-   * constructor). Rejects with the agent's error if the bundle throws while loading; the runner then
-   * stays uninitialized, so `--watch` can call `initialize()` again with a fixed bundle.
-   */
   async initialize(bundle: string = this.agentBundle): Promise<void> {
     if (this.initialized) {
       throw new Error("TestRunner already initialized");
@@ -205,12 +168,6 @@ export class TestRunner {
     }
   }
 
-  /**
-   * Reloads a new agent bundle into the already-attached process, without re-spawning or
-   * re-attaching: unloads the current script (which reverts any Interceptor hooks etc. it
-   * installed) and loads a fresh one on the same session. Used by `--watch` to re-run tests
-   * against edited suites without restarting the target.
-   */
   async reload(newBundle: string): Promise<void> {
     if (!this.initialized || this.session === undefined) {
       throw new Error("TestRunner not initialized; call initialize() first");
@@ -249,7 +206,8 @@ export class TestRunner {
     const runOptions: RunOptions = { acknowledgeSteps: true };
     if (this.options.testNamePattern !== undefined) runOptions.testNamePattern = this.options.testNamePattern;
     const rpc = Promise.resolve(this.script.exports.runTests(this.verbose, runOptions) as Promise<RunSummary>);
-    rpc.catch(() => {}); // still pending if the run is aborted
+    // Suppress unhandled rejection if aborted wins Promise.race.
+    rpc.catch(() => {});
 
     const run = this.activeRun!;
     let outcome: { summary: RunSummary } | { abort: RunAbort };
@@ -257,14 +215,11 @@ export class TestRunner {
       outcome = await Promise.race([rpc.then((summary) => ({ summary })), aborted.then((abort) => ({ abort }))]);
     } catch (error) {
       if (this.crashReportTimer !== undefined) {
-        // The script died under the run: wait for the crash to be reported (or the report timer to give up).
         outcome = { abort: await aborted };
       } else {
-        // An agent that threw while loading never set `rpc.exports`, so the call fails with "unable to find method
-        // 'runTests'". Frida does not guarantee that the `error` message arrives before `load()` resolves, so it may
-        // only be known now: report it instead of the RPC failure.
+        // The load-time "error" message can arrive after script.load() resolved, once runTests() fails.
         this.endRun();
-        throw this.fatalError ?? untrustedError(error);
+        throw this.fatalError ?? sanitizeErrorMessage(error);
       }
     }
     this.endRun();
@@ -279,14 +234,12 @@ export class TestRunner {
       throw new Error("The agent's runTests() returned a malformed run summary");
     }
     const summary = escapeControlCharsDeep(outcome.summary);
-    // The summary repeats the results the agent already reported suite by suite, as separate objects.
     const summaryOutput = output.cursor();
     for (const suite of summary.testSuitesResults) {
       if (suite.testResult !== undefined) resolveLocations(suite.testResult, this.projectRoot());
       summaryOutput.attachSuite(suite);
     }
     if (!this.resumed) {
-      // --pause and no test resumed the target: let it run now, as it would have without the flag.
       await this.resumeTarget().catch((error: unknown) => logger.warn(`Failed to resume the target: ${(error as Error).message}`));
     }
     return summary;
@@ -318,8 +271,7 @@ export class TestRunner {
     }
     logger.error(`Run aborted: ${abort.message}`);
 
-    // The script is dead or its thread is stuck, so don't try to unload it. A blocked agent thread also blocks any
-    // agent loaded later, so the target is of no further use.
+    // Skip script.unload(): a dead or blocked GumJS thread cannot unload or host another script.
     const session = this.session;
     this.script = undefined;
     this.session = undefined;
@@ -408,8 +360,6 @@ export class TestRunner {
       return;
     }
 
-    // The agent runs the test files, which are not trusted: act only on messages of the expected shape, and escape the
-    // text in them before it is kept, printed or reported.
     const received: unknown = message.payload;
     if (!isAgentMessage(received)) {
       const type = typeof received === "object" && received !== null ? (received as { type?: unknown }).type : undefined;
@@ -435,7 +385,7 @@ export class TestRunner {
         const ack: HostMessage = { type: "step-ack" };
         script.post(ack);
       } else if (payload.type !== "resume-request") {
-        // The step's test or suite is over (`resume-request` comes from inside a running step, so keeps the watchdog).
+        // resume-request arrives mid-step, so keep the step watchdog armed.
         this.clearWatchdog();
       }
     }
@@ -472,7 +422,6 @@ export class TestRunner {
     }
   }
 
-  /** Prints a finished suite and passes it on, after a `test` event for each of its tests that had none yet. */
   private reportSuite(suite: TestSuiteResult, reported: ReportedTests | undefined): void {
     if (this.options.onEvent !== undefined && suite.testResult !== undefined) {
       for (const { path, result } of leavesOf(suite.testResult)) {
@@ -510,7 +459,6 @@ export class TestRunner {
     return (this.projectRootDir ??= this.options.projectRoot ?? getProjectRoot());
   }
 
-  /** Makes the test file paths in an agent message relative to the current directory. */
   private resolvePayloadLocations(payload: AgentMessage): void {
     switch (payload.type) {
       case "step-started":
@@ -526,13 +474,11 @@ export class TestRunner {
   }
 }
 
-/** `error`, an error of the RPC call whose message the agent may have chosen, with its message escaped. */
-function untrustedError(error: unknown): unknown {
+function sanitizeErrorMessage(error: unknown): unknown {
   if (error instanceof Error) error.message = escapeControlChars(error.message);
   return error;
 }
 
-/** The tests a run has reported a `test` event for, by path; tests with the same path are counted. */
 class ReportedTests {
   private readonly counts = new Map<string, number>();
 
@@ -541,7 +487,6 @@ class ReportedTests {
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
 
-  /** Whether a test at `path` was reported and not yet taken. */
   take(path: readonly string[]): boolean {
     const key = JSON.stringify(path);
     const count = this.counts.get(key) ?? 0;
@@ -551,7 +496,6 @@ class ReportedTests {
   }
 }
 
-/** The tests (leaves) of a result tree, with their paths, in run order. */
 function leavesOf(result: TestResult, parentPath: readonly string[] = []): { path: string[]; result: TestResult }[] {
   const path = [...parentPath, result.name];
   if (result.children === undefined) return [{ path, result }];

@@ -16,8 +16,8 @@ function formatCount(passed: number, failed: number, skipped: number, total: num
   return parts.join(", ");
 }
 
-export function printSummary(runSummary: RunSummary): void {
-  const { total, passed, failed, skipped, durationMs, testSuitesResults, incomplete, aborted } = runSummary;
+export function printSummary(summary: RunSummary): void {
+  const { total, passed, failed, skipped, durationMs, testSuitesResults, incomplete, aborted } = summary;
   const suitePassed = testSuitesResults.filter((s) => s.status === "passed").length;
   const suiteFailed = testSuitesResults.filter((s) => s.status === "failed").length;
   const suiteSkipped = testSuitesResults.filter((s) => s.status === "skipped").length;

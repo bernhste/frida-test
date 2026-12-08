@@ -38,10 +38,6 @@ export interface Assertions<T> {
   toHaveBeenNthCalledWith(n: number, ...expected: unknown[]): void;
 }
 
-/**
- * A failed assertion. For matchers that compare two values it also carries both, formatted one property per line,
- * so the host can show a diff; they are left out when the assertion was negated (`.not`), where they are the same.
- */
 export class AssertionError extends Error {
   matcher?: string;
   expected?: string;
@@ -63,23 +59,13 @@ interface Comparison {
   matcher: string;
   expected: unknown;
   actual: unknown;
-  /** The matcher compares with deepEqual, which ignores properties whose value is undefined: leave them out of the diff. */
   ignoresUndefinedProperties?: boolean;
 }
 
-/**
- * A value in a message: formatted as in the diff, so a large array or object is cut after its first items rather than
- * printed whole (one failed assertion on a list of 1,258 export names printed a 16 KB line). Primitives are printed as
- * String() does, which reads better in the messages of toBe and the toBe* matchers.
- */
 function brief(value: unknown): string {
   return (typeof value === "object" || typeof value === "function") && value !== null ? formatValue(value) : String(value);
 }
 
-/**
- * A value in the message of a matcher that compares with deepEqual, which ignores properties whose value is undefined:
- * they are left out, as in the diff (JSON.stringify, which messages used before, dropped them too).
- */
 function looseValue(value: unknown): string {
   return formatValue(value, { omitUndefinedProperties: true });
 }
@@ -93,11 +79,7 @@ const viewBytes = (view: DataView): Uint8Array => new Uint8Array(view.buffer, vi
 
 type BridgeObject = { $isSameObject(other: object): boolean; class: BridgeObject; equals(other: object): boolean };
 
-/**
- * Whether two bridge wrappers of the same kind refer to the same object in the VM: the same Java object (JNI
- * IsSameObject, as their references may differ), the same Java class, or the same ObjC object (by handle). Not whether
- * their contents are equal, which would mean running the app's equals() / isEqual: inside an assertion.
- */
+// Compare VM identity (JNI IsSameObject / ObjC handle), not app-level equals()/isEqual:.
 function sameBridgeObject(a: object, b: object, kind: BridgeObjectKind): boolean {
   const wa = a as BridgeObject;
   const wb = b as BridgeObject;
@@ -111,12 +93,6 @@ function sameBridgeObject(a: object, b: object, kind: BridgeObjectKind): boolean
   }
 }
 
-/**
- * Equality of values that hold their value internally, so comparing their own enumerable keys would find any two of them
- * equal, or reach into the VM: Frida's NativePointer, Int64 and UInt64, ArrayBuffer and DataView (by their bytes), and
- * Java and ObjC bridge wrappers (by the object they refer to). Values of different types are not equal. Undefined when
- * neither value is one of them.
- */
 function valueEqual(a: object, b: object): boolean | undefined {
   const bridgeA = bridgeObjectKind(a);
   const bridgeB = bridgeObjectKind(b);
@@ -134,10 +110,6 @@ function valueEqual(a: object, b: object): boolean | undefined {
 const isComparedByValue = (value: object): boolean =>
   fridaValueType(value) !== undefined || value instanceof ArrayBuffer || value instanceof DataView || bridgeObjectKind(value) !== undefined;
 
-/**
- * A Module or DebugSymbol as a plain object of its fields (see `fridaRecord`), other values as they are; undefined for
- * two records of different types, which are not equal.
- */
 function comparable(a: object, b: object): [object, object] | undefined {
   const recordA = fridaRecord(a);
   const recordB = fridaRecord(b);
@@ -145,14 +117,13 @@ function comparable(a: object, b: object): [object, object] | undefined {
   return [recordA?.fields ?? a, recordB?.fields ?? b];
 }
 
-/** An Error's name and message are own properties, but not enumerable ones: compare them besides its keys. */
+// Error.name and Error.message are non-enumerable.
 const errorsDiffer = (a: object, b: object): boolean =>
   (a instanceof Error || b instanceof Error) && !(a instanceof Error && b instanceof Error && a.name === b.name && a.message === b.message);
 
-/** Where an error was created, which QuickJS adds to every Error as enumerable properties; not compared. */
+// QuickJS attaches source location properties as enumerable keys on Error instances.
 const ERROR_LOCATION_KEYS: ReadonlySet<string> = new Set(["fileName", "lineNumber", "columnNumber", "stack"]);
 
-/** The keys deepEqual and partialMatch compare: own enumerable ones, without an error's location. */
 const comparedKeys = (value: object): string[] =>
   value instanceof Error ? Object.keys(value).filter((key) => !ERROR_LOCATION_KEYS.has(key)) : Object.keys(value);
 
@@ -188,9 +159,7 @@ const deepEqual = (a: unknown, b: unknown, seen: Array<[unknown, unknown]> = [])
   }
 
   if (a instanceof Set) {
-    // Match each element of `a` against a distinct, not-yet-consumed element of
-    // `b` (rather than `some`), so a value appearing twice in `a` can't both be
-    // satisfied by the same single matching element in `b`.
+    // Consume matched elements so duplicate-shaped items in `a` can't match the same item in `b`.
     const remaining = [...(b as Set<unknown>)];
     if (a.size !== remaining.length) return false;
     for (const val of a) {
@@ -213,8 +182,6 @@ function assertIsNumber(value: unknown, label: string): asserts value is number 
   assert(typeof value === "number", `Expected ${label} to be a number`);
 }
 
-// Asymmetric: every key `expected` has must deep-match on `actual`, but `actual` may have extra keys.
-// Arrays are the exception - they must match length-for-length, each element compared the same way.
 const partialMatch = (actual: unknown, expected: unknown, seen: Array<[unknown, unknown]> = []): boolean => {
   if (Object.is(actual, expected)) return true;
   if (typeof expected !== "object" || expected === null) return deepEqual(actual, expected);
@@ -287,7 +254,6 @@ function describeErrorMatch(errorMatch: ErrorMatch): string {
 
 export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
   const check = (condition: boolean, message: string): void => assert(negated ? !condition : condition, message);
-  // Like check(), but a failure also carries the two values compared, for a diff.
   const compare = (condition: boolean, message: string, comparison: Comparison | undefined): void => {
     if (negated ? condition : !condition) throw new AssertionError(message, negated ? undefined : comparison);
   };
@@ -358,7 +324,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       assert(typeof expected === "string" || expected instanceof RegExp, "Expected a string or RegExp to match against");
       assert(typeof actual === "string", `toMatch() expects a string but received ${describeCaught(actual)}`);
       const text = actual as string;
-      // A fresh RegExp, so a /g or /y pattern's lastIndex can't make repeated checks disagree.
+      // Clone RegExp so stateful /g or /y lastIndex doesn't affect repeated checks.
       const matches = typeof expected === "string" ? text.includes(expected) : new RegExp(expected.source, expected.flags).test(text);
       compare(matches, `Expected ${formatValue(text)} ${phrase} match ${typeof expected === "string" ? formatValue(expected) : String(expected)}`, {
         matcher: "toMatch",
@@ -422,7 +388,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       }
 
       if (!threw && result != null && typeof (result as PromiseLike<unknown>).then === "function") {
-        // Avoid leaving the caller's promise unhandled while we redirect them to .rejects.
+        // Suppress unhandled rejection on the returned promise.
         void Promise.resolve(result as PromiseLike<unknown>).catch(() => {});
         throw new Error("toThrow() received a function returning a Promise; use await expect(fn()).rejects.toThrow(...) instead");
       }
@@ -455,7 +421,6 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       const calls = (actual as Mock).mock.calls;
       const match = calls.some((args) => deepEqual(args, expected));
-      // With one call, diff against its arguments; with several, against the list of all calls.
       compare(
         match,
         `Expected mock ${phrase} have been called with ${looseValue(expected)} but got ${looseValue(calls)}`,

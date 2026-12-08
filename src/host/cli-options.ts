@@ -13,14 +13,10 @@ function fail(message: string): never {
   throw new CliError(message);
 }
 
-/** The longest delay, in seconds, that `-t` and `-d` take: setTimeout() fires a longer one at once. */
+// Node's setTimeout overflows past 2^31 - 1 ms and fires immediately.
 export const MAX_TIMER_SECONDS = Math.floor((2 ** 31 - 1) / 1000);
 
-/**
- * `value` as an integer, if it is written as one in decimal (an optional sign, then digits), or also in hex (`0x...`)
- * with `hex`, and is a safe integer; else undefined. Stricter than `Number()`, which also takes "", " ", "1e3" and
- * "0b1".
- */
+// Rejects "", whitespace, scientific notation, and binary/octal prefixes that Number() accepts.
 function parseInteger(value: string, { hex = false }: { hex?: boolean } = {}): number | undefined {
   let n: number;
   if (/^[+-]?\d+$/.test(value)) n = Number(value);
@@ -37,21 +33,17 @@ export interface CliOptions {
   deviceOptions: DeviceOptions;
   target: TargetDef;
   spawn: SpawnSettings;
-  /** --kill-on-exit: kill the spawned target once the run is over. */
   killOnExit: boolean;
   out?: string;
   delay: number;
-  /** Seconds; 0 for no timeout. */
   timeout: number;
   watch: boolean;
   isolate: boolean;
-  /** --reporter: `pretty` prints for people; `ndjson` streams JSON records to stdout and prints for people to stderr. */
   reporter: Reporter;
   bundle: BundleAgentOptions;
   runner: TestRunnerOptions;
 }
 
-/** The environment variables that frida's CLI reads, and that frida-test reads the same way. */
 export interface CliEnv {
   FRIDA_DEVICE?: string;
   FRIDA_HOST?: string;
@@ -61,7 +53,6 @@ export interface CliEnv {
   FRIDA_DEVICE_OPTIONS?: string;
 }
 
-/** Parses frida's typed options, `name=(type)value` with type string, bool or int, e.g. `uid=(int)42`. */
 export function parseTypedOption(option: string): [string, string | boolean | number] {
   const match = /^(.+?)=\((string|bool|int)\)(.+)$/s.exec(option);
   if (!match) fail(`Invalid option "${option}": expected name=(type)value, e.g. uid=(int)42; supported types are: string, bool, int`);
@@ -77,14 +68,13 @@ export function parseTypedOption(option: string): [string, string | boolean | nu
   return [name, n];
 }
 
-/** Parses `--env KEY=VALUE`. */
 export function parseEnvEntry(entry: string): [string, string] {
   const sep = entry.indexOf("=");
   if (sep <= 0) fail(`Invalid --env "${entry}": expected KEY=VALUE`);
   return [entry.slice(0, sep), entry.slice(sep + 1)];
 }
 
-/** Splits a string into words like a POSIX shell (and Python's shlex.split), for $FRIDA_DEVICE_OPTIONS. */
+// POSIX shell word splitting (matching Python shlex.split) for FRIDA_DEVICE_OPTIONS.
 export function shellSplit(text: string): string[] {
   const words: string[] = [];
   let word: string | undefined;
@@ -115,7 +105,6 @@ export function shellSplit(text: string): string[] {
   return words;
 }
 
-/** Seconds; 0 for no timeout. */
 function parseTimeout(value: string): number {
   const n = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
   if (!(n >= 0 && n <= MAX_TIMER_SECONDS)) fail(`timeout must be a non-negative number of seconds, at most ${MAX_TIMER_SECONDS}`);
@@ -144,16 +133,11 @@ function oneOf<T extends string>(value: string | undefined, flag: string, choice
   return value as T;
 }
 
-/**
- * Parses the arguments of `frida-test`. Device, target and session options work as in frida's CLI, including the
- * environment variables it reads. Fails with a `CliError` on invalid arguments.
- */
 export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: {
-      // Device options
       device: { type: "string", short: "D" },
       usb: { type: "boolean", short: "U", default: false },
       remote: { type: "boolean", short: "R", default: false },
@@ -164,7 +148,6 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       "keepalive-interval": { type: "string" },
       "device-option": { type: "string", multiple: true, default: [] },
 
-      // Target options
       file: { type: "string", short: "f" },
       "attach-frontmost": { type: "boolean", short: "F", default: false },
       "attach-name": { type: "string", short: "n" },
@@ -183,7 +166,6 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       pause: { type: "boolean", default: false },
       "kill-on-exit": { type: "boolean", default: false },
 
-      // Test runner options
       out: { type: "string", short: "o" },
       delay: { type: "string", short: "d", default: "0" },
       timeout: { type: "string", short: "t", default: "600" },
@@ -221,7 +203,6 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     fail("Missing required argument <src_path>...");
   }
 
-  // Device: as in frida's CLI, $FRIDA_DEVICE and then $FRIDA_HOST stand in for a missing -D, -U, -R and -H.
   const primaryDeviceFlags = [values.device !== undefined, values.usb, values.remote, values.host !== undefined].filter(Boolean).length;
   if (primaryDeviceFlags > 1) {
     fail("Only one of -D, -U, -R, and -H may be specified");
@@ -259,7 +240,6 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     ...values["device-option"].map(parseTypedOption),
   ]);
 
-  // Target
   const targetFlags = [
     values.file !== undefined,
     values["attach-frontmost"],
@@ -295,7 +275,6 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
   if (values.env.length > 0) spawn.env = Object.fromEntries(values.env.map(parseEnvEntry));
   if (values.aux.length > 0) spawn.aux = Object.fromEntries(values.aux.map(parseTypedOption));
 
-  // Session (attach) options
   const session: SessionOptions = {};
   const realm = oneOf(values.realm, "--realm", ["native", "emulated"] as const);
   if (realm !== undefined) session.realm = realm as SessionOptions["realm"];

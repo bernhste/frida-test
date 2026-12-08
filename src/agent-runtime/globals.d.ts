@@ -15,5 +15,5 @@ declare function beforeAll(fn: HookFn): void;
 declare function afterAll(fn: HookFn): void;
 declare function expect<T>(actual: T): Matchers<T>;
 declare function spyOn<T extends object, K extends keyof T>(target: T, key: K): Mock;
-declare function fn(implementation?: AnyFn): Mock;
+declare function fn(impl?: AnyFn): Mock;
 declare var fridaTest: FridaTest;

@@ -12,10 +12,8 @@ function signal() {
 
 const summary: RunSummary = { total: 1, passed: 1, failed: 0, skipped: 0, durationMs: 1, testSuitesResults: [] };
 
-// What Frida reports when a suite throws at the top level while the agent bundle loads.
 const loadErrorStack = "Error: boom at load\n    at <anonymous> (../../tests/loadError.test.ts:6:11)";
 const loadErrorMessage = { type: "error", description: "Error: boom at load", stack: loadErrorStack };
-// What the RPC call fails with when the agent never got to set `rpc.exports`.
 const missingRunTests = () => new Error("unable to find method 'runTests'");
 
 async function rejection(promise: Promise<unknown>): Promise<Error> {
@@ -37,7 +35,6 @@ function setup(opts: { wasSpawned?: boolean; options?: TestRunnerOptions } = {})
     load: jest.fn(async () => {}),
     unload: jest.fn(async () => {}),
     post: jest.fn((_message: unknown) => {}),
-    // Frida's default log handler, which prints; the runner wraps it.
     logHandler: jest.fn((_level: string, _text: string) => {}),
     exports: { runTests: jest.fn(async (_v: boolean, _o?: unknown): Promise<RunSummary> => summary) },
   };
@@ -52,15 +49,12 @@ function setup(opts: { wasSpawned?: boolean; options?: TestRunnerOptions } = {})
     kill: jest.fn(async (_pid: number) => {}),
   };
   const runner = new TestRunner(device as unknown as Device, { pid: 42, wasSpawned: opts.wasSpawned ?? false }, "BUNDLE", true, opts.options);
-  /** Sends `payload` from the agent, as `send(payload)` would. */
   const send = (payload: unknown) => message.emit({ type: "send", payload }, null);
   const defaultLogHandler = script.logHandler;
-  /** Logs `text` from the agent, as `console.log(text)` would. */
   const logs = (text: string, level = "info") => (script.logHandler as (level: string, text: string) => void)(level, text);
   return { runner, device, session, script, message, destroyed, detached, send, defaultLogHandler, logs };
 }
 
-/** Makes the agent's `runTests` RPC hang, the way it does while tests run, until the returned function settles it. */
 function hangRunTests(script: ReturnType<typeof setup>["script"]): { reject: (error: Error) => void } {
   let reject!: (error: Error) => void;
   script.exports.runTests.mockImplementationOnce(
@@ -690,7 +684,6 @@ describe("TestRunner", () => {
         { type: "test-start", suite: "s", path: ["s", "t"], location: resolvedAt(3) },
         { type: "output", level: "error", text: "from the test", suite: "s", path: ["s", "t"], step: "test", location: resolvedAt(3) },
         { type: "test", suite: "s", path: ["s", "t"], result: expectedLeaf },
-        // The skipped test never ran: it is reported when its suite finishes.
         { type: "test", suite: "s", path: ["s", "u"], result: { ...skipped, location: resolvedAt(4) } },
         { type: "suite", result: expect.objectContaining({ name: "s" }) },
       ]);

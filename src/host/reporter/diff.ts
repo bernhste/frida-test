@@ -4,14 +4,12 @@ import { escapeControlChars } from "../sanitize.js";
 
 export type DiffLine = { kind: "same" | "expected" | "actual"; text: string };
 
-/** Past this many lines on either side, the values are printed in full instead of diffed (the diff is quadratic). */
+// Avoid O(n^2) LCS blowup on huge values.
 const MAX_DIFF_LINES = 2000;
 
-/** A line diff of `expected` and `actual`, from their longest common subsequence of lines. */
 export function diffLines(expected: string, actual: string): DiffLine[] {
   const a = expected.split("\n");
   const b = actual.split("\n");
-  // lcs[i][j]: length of the longest common subsequence of a[i..] and b[j..].
   const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
@@ -35,17 +33,12 @@ export function diffLines(expected: string, actual: string): DiffLine[] {
   return lines;
 }
 
-/**
- * The lines that show how a failed comparison's values differ, Jest style: `- Expected`, `+ Received`. Empty when the
- * error carries no values to compare.
- */
 export function formatErrorDiff(error: TestError): string[] {
   if (error.expected === undefined || error.actual === undefined) return [];
-  // Escaped before they are colored, which adds escape sequences of its own.
+  // Sanitize before chalk adds ANSI color codes.
   const expected = escapeControlChars(error.expected);
   const actual = escapeControlChars(error.actual);
   if (expected === actual) {
-    // Only toBe can fail on values that look the same: they are equal, but not the same object.
     return [chalk.dim(`Received: ${firstLine(actual)} (equal in structure, but not the same object)`)];
   }
   const header = [chalk.green("- Expected"), chalk.red("+ Received"), ""];

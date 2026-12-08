@@ -1,7 +1,6 @@
 import type { RunSummary, TestSuiteResult } from "./protocol.js";
 import { escapeControlChars } from "./sanitize.js";
 
-/** Combines the summaries of separate runs (one per test file with `--isolate`) into one, in the given order. */
 export function mergeRunSummaries(summaries: RunSummary[]): RunSummary {
   const merged: RunSummary = { total: 0, passed: 0, failed: 0, skipped: 0, durationMs: 0, testSuitesResults: [] };
   for (const summary of summaries) {
@@ -17,7 +16,6 @@ export function mergeRunSummaries(summaries: RunSummary[]): RunSummary {
   return merged;
 }
 
-/** The summary of a test file that could not run at all (it failed to bundle, or threw while the agent loaded). */
 export function failedFileSummary(name: string, error: unknown, durationMs: number = 0): RunSummary {
   const message = escapeControlChars(error instanceof Error ? error.message : String(error));
   const suite: TestSuiteResult = {

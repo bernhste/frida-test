@@ -77,12 +77,8 @@ const usage = `
     FRIDA_DEVICE=emulator-5554 frida-test -f com.android.settings ./test
 `;
 
-/** Set when a run left a session that keeps the event loop alive (see `TestRunner.hasAbandonedSession`). */
 let mustExitExplicitly = false;
-
-/** Set with `--reporter ndjson`. */
 let ndjson: NdjsonReporter | undefined;
-/** Errors already reported as an ndjson `error` record. */
 const reportedErrors = new WeakSet<object>();
 
 function reportError(error: unknown): void {
@@ -111,23 +107,23 @@ async function runAndReport(run: () => Promise<RunSummary>, timeout: number, out
     }
   });
 
-  let runSummary;
+  let summary: RunSummary;
   try {
     const testsPromise = run();
     testsPromise.catch(() => {});
-    runSummary = await Promise.race([testsPromise, timeoutPromise]);
+    summary = await Promise.race([testsPromise, timeoutPromise]);
   } finally {
     if (timerId) globalThis.clearTimeout(timerId);
   }
 
   if (outPath) {
-    await writeRunSummaryJson(runSummary, outPath);
+    await writeRunSummaryJson(summary, outPath);
   }
 
-  printSummary(runSummary);
-  ndjson?.runEnd(runSummary);
+  printSummary(summary);
+  ndjson?.runEnd(summary);
 
-  process.exitCode = exitCodeFor(runSummary);
+  process.exitCode = exitCodeFor(summary);
 }
 
 async function main(): Promise<void> {
@@ -156,11 +152,9 @@ async function main(): Promise<void> {
     const reporter = new NdjsonReporter();
     ndjson = reporter;
     runnerOptions.onEvent = (event) => reporter.event(event);
-    // stdout carries the records only: everything printed for people goes to stderr.
+    // Reserve stdout exclusively for NDJSON records.
     console.log = console.error;
-    // A program spawned on the local device inherits frida-test's stdout, and would write into the records: piped, its
-    // output becomes `target-output` records instead. On other devices it writes to the device's stdio, and piping is not
-    // always possible there (Android apps can't be spawned with redirected stdio).
+    // Pipe local child stdio by default so target stdout doesn't corrupt NDJSON; remote targets don't share host stdout.
     if (options.device === "local") {
       if (spawn.stdio === undefined) spawn = { ...spawn, stdio: "pipe" };
       else if (spawn.stdio === "inherit") logger.warn("--stdio inherit: what the spawned program writes to stdout is mixed into the ndjson records");
@@ -219,8 +213,6 @@ async function main(): Promise<void> {
     if (!options.watch) {
       await runFirst();
     } else {
-      // In watch mode a failing first run (e.g. a suite that throws while loading) is reported and the
-      // CLI keeps watching, so the next save can fix it.
       try {
         await runFirst();
       } catch (error) {
@@ -262,20 +254,14 @@ async function main(): Promise<void> {
     await runner.dispose();
     mustExitExplicitly ||= runner.hasAbandonedSession;
     if (options.killOnExit && target.wasSpawned) {
-      await device.kill(target.pid).catch(() => {}); // already gone (crashed or exited)
+      await device.kill(target.pid).catch(() => {});
     }
     stopForwarding();
   }
 }
 
-/**
- * With `--stdio pipe`, prints what spawned programs write to stdout and stderr, as frida's CLI does, but with control
- * characters escaped (see `escapeControlChars`): a test can write to the target's stdout too. Returns a function that
- * stops it, which must be called: the connected handler keeps the event loop alive.
- */
 function forwardSpawnedOutput(device: Device, spawn: SpawnSettings): () => void {
   if (spawn.stdio !== "pipe") return () => {};
-  // One decoder per stream, so a character split between two chunks is decoded whole.
   const decoders = new Map<string, StringDecoder>();
   const onOutput = (pid: number, fd: number, data: Buffer): void => {
     if (ndjson !== undefined) {
@@ -288,7 +274,7 @@ function forwardSpawnedOutput(device: Device, spawn: SpawnSettings): () => void 
       decoder = new StringDecoder("utf8");
       decoders.set(key, decoder);
     }
-    // Frida reports the end of a stream as an empty chunk.
+    // Frida signals EOF with an empty buffer.
     const text = data.length === 0 ? decoder.end() : decoder.write(data);
     if (data.length === 0) decoders.delete(key);
     if (text !== "") (fd === 2 ? process.stderr : process.stdout).write(escapeControlChars(text));
@@ -297,11 +283,6 @@ function forwardSpawnedOutput(device: Device, spawn: SpawnSettings): () => void 
   return () => device.output.disconnect(onOutput);
 }
 
-/**
- * `--isolate`: runs each test file on its own, in a target spawned for it and killed after it, so that no state (hooks,
- * patches, globals, a crash or a blocked agent thread) carries over from one file to the next, and a file that fails to
- * load fails only itself.
- */
 class IsolatedRun {
   private current?: { runner: TestRunner; target: Target };
 
@@ -353,12 +334,12 @@ class IsolatedRun {
     if (current === undefined) return;
     await current.runner.dispose();
     mustExitExplicitly ||= current.runner.hasAbandonedSession;
-    try {
-      await this.device.kill(current.target.pid);
-    } catch {
-      // already gone (crashed or exited)
-    }
+    await this.device.kill(current.target.pid).catch(() => {});
   }
+}
+
+function flushStdioAndExit(): void {
+  process.stdout.write("", () => process.stderr.write("", () => process.exit()));
 }
 
 main()
@@ -374,8 +355,5 @@ main()
     process.exitCode = 1;
   })
   .finally(() => {
-    if (mustExitExplicitly) {
-      // Flush what's still queued for stdout/stderr (pipes are asynchronous on some platforms) before exiting.
-      process.stdout.write("", () => process.stderr.write("", () => process.exit()));
-    }
+    if (mustExitExplicitly) flushStdioAndExit();
   });

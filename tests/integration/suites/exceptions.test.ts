@@ -92,9 +92,6 @@ describe("Exception", () => {
     });
 
     it("should not leave a rejected promise-like return value unhandled while redirecting to .rejects", async () => {
-      // Regression test: toThrow() detects a Promise-returning function and throws guidance
-      // toward .rejects instead, but must not leave the original rejection dangling with no
-      // handler attached -- that would surface as an unrelated unhandled-rejection failure.
       let thenWasCalled = false;
       const rejectingThenable = {
         then(_onFulfilled: (value: unknown) => void, onRejected?: (reason: unknown) => void): void {
@@ -107,7 +104,7 @@ describe("Exception", () => {
         expect(() => rejectingThenable).toThrow();
       }).toThrow(".rejects");
 
-      // Let the microtask queue run so Promise.resolve(rejectingThenable) has a chance to adopt it.
+      // Drain microtasks so Promise.resolve(rejectingThenable) adopts it.
       await Promise.resolve();
       await Promise.resolve();
 

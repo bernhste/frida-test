@@ -7,7 +7,6 @@ export const logger = {
   setVerbose: (value: boolean) => {
     verbose = value;
   },
-  // Messages may quote the agent or the target (an error, a crash report), so escape sequences in them are escaped.
   info: (msg: string) => {
     if (verbose) console.log(`${chalk.blue("[i]")} ${escapeControlChars(msg)}`);
   },

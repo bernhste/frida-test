@@ -12,7 +12,6 @@ interface SpawnResult {
 }
 const ok: SpawnResult = { status: 0, signal: null, stdout: "", stderr: "" };
 
-/** Stands in for frida-compile: writes a bundle to the `-o` path, naming the entrypoint it was given. */
 const spawnSync = jest.fn((_cmd: string, args: string[], _options: { cwd: string; shell?: boolean }): SpawnResult => {
   const { writeFileSync } = require("node:fs") as typeof import("node:fs");
   const entrypoint = args[args.length - 3]; // [..., entrypoint, "-o", outfile]
@@ -35,7 +34,7 @@ async function writeFixture(name: string, body: string): Promise<string> {
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "bundler-"));
-  await mkdir(join(root, "node_modules"), { recursive: true }); // not strictly required, keeps fs probes cheap
+  await mkdir(join(root, "node_modules"), { recursive: true });
   await writeFile(join(root, "package.json"), JSON.stringify({ name: "fixture-project" }), "utf8");
   originalCwd = process.cwd();
   process.chdir(root);
@@ -59,11 +58,10 @@ describe("bundleAgent", () => {
     const second = await bundleAgent([suite]);
     expect(spawnSync).toHaveBeenCalledTimes(2);
     expect(first).toMatch(/^\/\/ bundle of .*agentRuntime\.ts/);
-    expect(second).not.toBe(first); // a fresh workdir each time
+    expect(second).not.toBe(first);
   });
 
   it("runs frida-test's own frida-compile with Node.js, without a shell", async () => {
-    // a frida-compile of the project's own must not be the one that runs
     await mkdir(join(root, "node_modules", ".bin"), { recursive: true });
     await writeFixture("node_modules/.bin/frida-compile", "#!/bin/sh\nexit 99\n");
     await bundleAgent([await writeFixture("a.test.ts", "// v1")]);

@@ -12,7 +12,6 @@ let err: jest.SpiedFunction<typeof console.log>;
 const out = (spy: typeof log) => spy.mock.calls.map((c) => c.join(" ")).join("\n");
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 const strip = (s: string) => s.replace(ANSI, "");
-/** What was printed under the suite's header and its one test's line: the test's error, diff and stack frames. */
 const errorOf = (spy: typeof log) => strip(out(spy)).split("\n").slice(2).join("\n");
 
 beforeEach(() => {

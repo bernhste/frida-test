@@ -60,7 +60,6 @@ describe("formatErrorDiff", () => {
   });
 });
 
-// The agent formats the values of a failed comparison (src/agent-runtime/format.ts, plain TypeScript); the host diffs them.
 describe("formatErrorDiff of values formatted by the agent", () => {
   const diffOf = (expected: unknown, actual: unknown, options?: { omitUndefinedProperties?: boolean }) =>
     strip(formatErrorDiff({ message: "m", expected: formatValue(expected, options), actual: formatValue(actual, options) }));

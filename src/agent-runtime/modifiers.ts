@@ -46,7 +46,6 @@ function createAsyncMatcher<T>(awaited: unknown, mode: "resolves" | "rejects", n
       return;
     }
 
-    // mode === "rejects"
     if (result.ok) {
       throw new Error(`Expected promise to reject but it resolved with ${describeCaught(result.value)}`);
     }

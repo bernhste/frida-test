@@ -21,7 +21,6 @@ EOF
 
 listening() { (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; }
 
-# echoes the pid if the recorded process is alive, else clears the stale file
 running() {
   local pidfile="$PID_DIR/$1.pid" pid
   [ -f "$pidfile" ] || return 1
@@ -68,7 +67,6 @@ spawn() {
   fi
 }
 
-# --- host services, loopback only ------------------------------------
 # adb daemonizes itself, so no spawn()
 if listening 127.0.0.1 "$ADB_PORT"; then
   echo "adb server already running on 127.0.0.1:$ADB_PORT"
@@ -84,7 +82,6 @@ fi
 spawn frida-server "127.0.0.1:$FRIDA_PORT" \
   frida-server -l "127.0.0.1:$FRIDA_PORT"
 
-# --- linux only: relay docker bridge gateway -> loopback --------------
 [ "$(uname -s)" = "Linux" ] || exit 0   # Docker Desktop reaches host loopback itself
 
 GATEWAY=$(docker network inspect bridge \

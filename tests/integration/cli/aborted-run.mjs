@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-// CLI integration checks, against a real Frida target spawned with -f, that frida-test:
-// - aborts a run whose agent thread is blocked, blaming the test that blocked it (host-side watchdog),
-// - reports the test that was running when the target died as crashed,
-// - marks the tests after either one as not run, in the console and the JSON report, and exits non-zero,
-// - with --isolate, runs each file in its own target so the others still run,
-// - with --pause, keeps the target paused until fridaTest.resume().
-//
-// Usage: node tests/integration/cli/aborted-run.mjs <frida-test device options> -f <target>
-//   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
-//
-// Needs the host CLI to be built (npm run build).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -25,10 +14,8 @@ const targetArgs = process.argv.slice(2);
 // Well past the watchdog (300ms test timeout + 5s grace) plus cleanup, well short of the 600s default -t.
 const RUN_TIMEOUT_MS = 120_000;
 
-/** What the frida-test runs of the current check printed (stdout and stderr), shown if the check fails. */
 let cliOutput = "";
 
-/** Runs the CLI to completion; resolves with its exit code, output and JSON report. */
 async function runCli(args) {
   const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
   const outPath = path.join(outDir, "report.json");
@@ -61,7 +48,6 @@ async function runCli(args) {
   }
 }
 
-/** Finds the leaf result named `name` in a suite's result tree. */
 function findTest(report, name) {
   const visit = (node) => (node.name === name && !node.children ? node : (node.children ?? []).map(visit).find(Boolean));
   return report.testSuitesResults.map((suite) => suite.testResult && visit(suite.testResult)).find(Boolean);
@@ -128,7 +114,6 @@ for (const [name, run] of cases) {
   } catch (error) {
     failed++;
     console.log(`✗ ${name}\n  ${error instanceof Error ? error.message : String(error)}`);
-    // The output of the frida-test runs of this check, which is only shown when it fails.
     console.log(cliOutput.replace(/\n$/, "").replace(/^/gm, "    | "));
   }
 }

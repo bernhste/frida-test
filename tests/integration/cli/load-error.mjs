@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// CLI integration check, against a real Frida target, that frida-test reports an exception thrown while the agent
-// bundle loads (with the suite's file and line) instead of "unable to find method 'runTests'", and exits
-// non-zero; in watch mode it must report the error and keep watching.
-//
-// Usage: node tests/integration/cli/load-error.mjs <frida-test device and target options>
-//   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
-//
-// Needs the host CLI to be built (npm run build).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -41,14 +33,12 @@ describe("watch", () => {
 export {};
 `;
 
-/** What the frida-test runs of the current check printed (stdout and stderr), shown if the check fails. */
 let cliOutput = "";
 
-/** Runs the frida-test CLI against the target and collects its stdout and stderr. */
 function startCli(args) {
   const child = spawn(process.execPath, [cliPath, ...targetArgs, "-t", "60", ...args], {
     cwd: repoRoot,
-    // stdin stays open, so a spawned target that reads it does not see EOF and exit
+    // Keep stdin open so a spawned target that reads stdin doesn't see EOF and exit.
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, FORCE_COLOR: "0" },
   });
@@ -76,7 +66,6 @@ function startCli(args) {
       return output;
     },
     exited,
-    /** Resolves with the output from `from` on once it contains `text`; rejects if the CLI exits first. */
     waitForOutput(text, from = 0) {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => done(new Error(`Timed out waiting for "${text}"`)), WAIT_TIMEOUT_MS);
@@ -94,7 +83,6 @@ function startCli(args) {
         check();
       });
     },
-    /** Stops watch mode the way a user does (Ctrl+C) and resolves with the exit status. */
     interrupt() {
       child.kill("SIGINT");
       return exited;
@@ -202,7 +190,6 @@ for (const [name, run] of cases) {
   } catch (error) {
     failed++;
     console.log(`✗ ${name}\n  ${error instanceof Error ? error.message : String(error)}`);
-    // The output of the frida-test runs of this check, which is only shown when it fails.
     console.log(cliOutput.replace(/\n$/, "").replace(/^/gm, "    | "));
   }
 }

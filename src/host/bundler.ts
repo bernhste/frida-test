@@ -12,7 +12,6 @@ const AGENT_ENTRYPOINT_BASENAME = path.parse(AGENT_ENTRYPOINT_FILENAME).name;
 const AGENT_BUNDLE_FILENAME = `${AGENT_ENTRYPOINT_BASENAME}.bundle.js`;
 
 export interface BundleAgentOptions {
-  /** Keep the temporary workdir (rewritten agentRuntime.ts, scratch tsconfig, bundle) under .frida-test-cache/. */
   keep?: boolean;
 }
 
@@ -48,11 +47,7 @@ function getAgentRuntimeSrcDir(): string {
   return dir;
 }
 
-/**
- * The script of the frida-compile that frida-test depends on. Never the project's own, nor one `npx` would download: the
- * project under test (which may not be trusted) must not choose what runs on the host. Run with Node.js directly, so no
- * shell parses the paths passed to it.
- */
+// Resolve frida-test's own frida-compile dependency so untrusted projects cannot supply a custom compiler.
 function getFridaCompileCli(): string {
   const require = createRequire(import.meta.url);
   let manifestPath: string;
@@ -67,10 +62,7 @@ function getFridaCompileCli(): string {
   return path.join(path.dirname(manifestPath), script);
 }
 
-/**
- * A directory of the project that frida-test writes into, created if missing. The project may not be trusted, so one
- * that is a symbolic link (or not a directory) is refused: writing through it would write wherever it points.
- */
+// Reject symlinks so an untrusted project cannot redirect writes outside .frida-test-cache/.
 async function ensureProjectDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
   const stats = await lstat(dir);
@@ -83,16 +75,14 @@ async function createWorkDir(projectRoot: string): Promise<string> {
   const workdirRoot = path.join(projectRoot, ".frida-test-cache");
   await ensureProjectDir(workdirRoot);
 
-  // Bundles are not cached (a cache in the project could hold a bundle other than the tests' source); remove the cache
-  // of older versions. rm() removes a symbolic link itself, not what it points to.
+  // Clean up legacy bundle cache from older versions.
   await rm(path.join(workdirRoot, "bundles"), { recursive: true, force: true });
 
-  // "wx" fails on anything already there, a symbolic link included, rather than writing through it.
+  // "wx" refuses to write through a pre-existing symlink.
   await writeFile(path.join(workdirRoot, ".gitignore"), "*\n", { encoding: "utf8", flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error;
   });
 
-  // mkdtemp creates a new directory with a random name, so nothing in the project can be in its place.
   const workdir = await mkdtemp(workdirRoot + path.sep);
   logger.info(`Temporary workdir created at ${workdir}`);
 
@@ -126,19 +116,12 @@ async function prepareTypeCheckConfig(projectRoot: string, workDir: string): Pro
 export interface CompileFailure {
   entrypointPath: string;
   testSuitePaths: string[];
-  /** What frida-compile printed, stdout and stderr. */
   output: string;
   status: number | null;
   signal: NodeJS.Signals | null;
-  /** Set when frida-compile could not be started at all. */
   error?: Error;
 }
 
-/**
- * The error of a failed frida-compile run. A Frida binding built without its compiler backend (frida-core's
- * `compiler_backend` option, which is silently disabled when the build finds no Go >= 1.26) fails with only "Compiler
- * backend disabled at build-time", which says nothing about what to do; that case is explained.
- */
 export function describeCompileFailure(failure: CompileFailure): string {
   if (failure.output.includes("Compiler backend disabled")) {
     return (
@@ -158,11 +141,6 @@ export function describeCompileFailure(failure: CompileFailure): string {
   return `frida-compile failed for entrypoint "${failure.entrypointPath}" with suites [${failure.testSuitePaths.join(", ")}]: it ${how} (${details})`;
 }
 
-/**
- * Compiles the agent runtime and `testSuitePaths` into one Frida agent bundle and returns it. Every call compiles
- * afresh, in a new temporary workdir under the project's `.frida-test-cache/` that is removed afterwards (kept with
- * `keep`): nothing of one run is reused by the next.
- */
 export async function bundleAgent(testSuitePaths: string[], options: BundleAgentOptions = {}): Promise<string> {
   const { keep = false } = options;
 
@@ -200,8 +178,7 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
 
     const outfilePath = path.join(workDir, AGENT_BUNDLE_FILENAME);
 
-    // Captured rather than inherited, so the error below can tell why it failed, and printed to stderr once it ends, where
-    // it stays out of stdout's ndjson records (--reporter ndjson) and of a bundle printed by frida-test-compile.
+    // Pipe output to stderr so compiler messages don't pollute --reporter ndjson or stdout bundle output.
     const result = spawnSync(process.execPath, [fridaCompileCli, entrypointPath, "-o", outfilePath], {
       cwd: workDir,
       shell: false,

@@ -14,7 +14,7 @@ import {
 } from "frida-test/protocol.js";
 import { AssertionError } from "./matchers.js";
 
-// Frida's GumJS globals, declared here so that a project's typecheck of the published types doesn't need frida-gum's.
+// Declared locally so consumers of globals.d.ts don't need @types/frida-gum installed.
 declare function recv(type: string, callback: (message: unknown) => void): unknown;
 declare function setTimeout(callback: () => void, delay: number): unknown;
 declare function clearTimeout(id: unknown): void;
@@ -49,7 +49,6 @@ interface TestSuiteNode {
   hooks?: HooksBag;
   expandError?: TestError;
   subtreeHasOnly?: boolean;
-  /** False when a `testNamePattern` is set and neither this test nor any test below this describe matches it. */
   matchesFilter?: boolean;
   location?: SourceLocation;
 }
@@ -90,11 +89,7 @@ function registerNode(kind: NodeKind, name: string, fn: TestFn, mode?: NodeMode,
 const STACK_FRAME_LOCATION = /([^\s()]+):(\d+):(\d+)\)?$/;
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
 
-/**
- * Where the `describe`/`it` being registered was called: the innermost stack frame in a `*.test.*` file, so a test
- * declared through a helper in another file points at the helper's call site. Stack traces are source-mapped by GumJS,
- * in both QuickJS (`at fn (file:line:col)`) and V8 (`at file:line:col`).
- */
+// Innermost *.test.* frame so helpers in non-test files report the test's call site.
 function callerLocation(): SourceLocation | undefined {
   const stack = new Error().stack;
   if (stack === undefined) return undefined;
@@ -107,7 +102,6 @@ function callerLocation(): SourceLocation | undefined {
   return undefined;
 }
 
-/** `result` with `node`'s location, if it has one. */
 function located(result: TestResult, node: TestSuiteNode): TestResult {
   return node.location === undefined ? result : { ...result, location: node.location };
 }
@@ -121,7 +115,7 @@ const itImpl = ((name: string, fn: TestFn, timeoutMs?: number): void => register
 itImpl.skip = (name: string, fn: TestFn, timeoutMs?: number): void => registerNode("it", name, fn, "skip", timeoutMs);
 itImpl.only = (name: string, fn: TestFn, timeoutMs?: number): void => registerNode("it", name, fn, "only", timeoutMs);
 export const it: ItFn = itImpl;
-export const test: ItFn = itImpl; // alias
+export const test: ItFn = itImpl;
 
 export const beforeEach = (fn: HookFn): void => {
   currentFrame().hooks.beforeEach.push(fn);
@@ -139,15 +133,11 @@ export const afterAll = (fn: HookFn): void => {
   currentFrame().hooks.afterAll.push(fn);
 };
 
-/**
- * `value` if it is a string, else undefined: the host rejects a result whose error fields are not strings. A `String`
- * object counts, as its primitive value: GumJS's V8 runtime gives errors a `stack` that is one.
- */
+// GumJS on V8 exposes Error.stack as a boxed String object; unwrap via prototype in case toString was overridden.
 function stringOrUndefined(value: unknown): string | undefined {
   if (typeof value === "string") return value;
   if (value instanceof String) {
     try {
-      // Not String(value): a test could have given the object a toString that throws or returns something else.
       return String.prototype.valueOf.call(value);
     } catch {
       return undefined;
@@ -168,7 +158,6 @@ function serializeError(err: unknown): TestError {
 
 class TimeoutError extends Error {}
 
-/** The fields a failed result carries for `err`: the error itself and, for a timeout, its `failureReason`. */
 interface Failure {
   error: TestError;
   failureReason?: FailureReason;
@@ -179,18 +168,13 @@ function toFailure(err: unknown): Failure {
   return err instanceof TimeoutError ? { error, failureReason: "timeout" } : { error };
 }
 
-// Set for the duration of `runTests`, so the steps it runs can report themselves to the host.
 let emitMessage: (message: AgentMessage) => void = () => {};
 let currentSuite: string | undefined;
 let acknowledgeSteps = false;
 
 const STEP_ACK: HostMessage["type"] = "step-ack";
 
-/**
- * Tells the host a step is about to run, so it can detect an agent whose thread stays blocked past `timeoutMs`, and
- * blame a crash on the right step. With `acknowledgeSteps` it waits until the host has the message: one sent just
- * before the target dies would otherwise be lost.
- */
+// Wait for step-ack before running so a crash right after cannot lose the step-started message.
 async function announceStep(step: StepKind, path: string[], timeoutMs: number, location?: SourceLocation): Promise<void> {
   const message: AgentMessage = {
     type: "step-started",
@@ -229,7 +213,6 @@ function withTimeout<T>(fn: () => T | Promise<T>, timeoutMs: number, label: stri
   });
 }
 
-// Setup hooks (beforeEach/beforeAll): stop at the first failure since later hooks may depend on earlier ones.
 async function runSetupHooks(hooks: HookFn[], step: StepKind, path: string[], location?: SourceLocation): Promise<Failure | undefined> {
   for (const hook of hooks) {
     try {
@@ -242,7 +225,6 @@ async function runSetupHooks(hooks: HookFn[], step: StepKind, path: string[], lo
   return undefined;
 }
 
-// Teardown hooks (afterEach/afterAll): run every hook regardless of earlier failures, to give cleanup a chance to run.
 async function runTeardownHooks(hooks: HookFn[], step: StepKind, path: string[], location?: SourceLocation): Promise<Failure | undefined> {
   let firstFailure: Failure | undefined;
   for (const hook of hooks) {
@@ -295,9 +277,7 @@ async function expand(node: TestSuiteNode): Promise<{ children: TestSuiteNode[];
   });
 }
 
-// Recursively expands every describe body in the forest up front (mirroring how Jest collects a
-// whole file's structure before running anything), so `.only` can see the entire tree - including
-// branches that would otherwise only be discovered lazily, after earlier siblings have already run.
+// Expand all describe blocks up front so .only in later siblings is visible before anything runs.
 async function collectAll(nodes: TestSuiteNode[]): Promise<void> {
   for (const node of nodes) {
     if (node.kind !== "describe") continue;
@@ -309,27 +289,25 @@ async function collectAll(nodes: TestSuiteNode[]): Promise<void> {
   }
 }
 
-function computeSubtreeHasOnly(node: TestSuiteNode): boolean {
-  // `.map` (not `.some`) so every child is visited and gets its own `subtreeHasOnly` computed,
-  // even after an earlier sibling already turned up a `.only` of its own.
-  const childHasOnly = (node.children ?? []).map((child) => computeSubtreeHasOnly(child)).some(Boolean);
-  const result = node.mode === "only" || childHasOnly;
-  node.subtreeHasOnly = result;
-  return result;
+function markSubtreeHasOnly(nodes: TestSuiteNode[]): boolean {
+  let found = false;
+  for (const node of nodes) {
+    const hasOnly = node.mode === "only" || markSubtreeHasOnly(node.children ?? []);
+    node.subtreeHasOnly = hasOnly;
+    found ||= hasOnly;
+  }
+  return found;
 }
 
-/**
- * Marks the tests that `pattern` (see `RunOptions.testNamePattern`) leaves out, and the describes with no test left;
- * returns whether any test under `node` matches.
- */
-function computeMatchesFilter(node: TestSuiteNode, pattern: RegExp, parentPath: string[]): boolean {
-  const path = [...parentPath, node.name];
-  const matches =
-    node.kind === "it"
-      ? pattern.test(path.join(" "))
-      : (node.children ?? []).map((child) => computeMatchesFilter(child, pattern, path)).some(Boolean);
-  node.matchesFilter = matches;
-  return matches;
+function markMatchingFilter(nodes: TestSuiteNode[], pattern: RegExp, parentPath: string[]): boolean {
+  let anyMatch = false;
+  for (const node of nodes) {
+    const path = [...parentPath, node.name];
+    const matches = node.kind === "it" ? pattern.test(path.join(" ")) : markMatchingFilter(node.children ?? [], pattern, path);
+    node.matchesFilter = matches;
+    anyMatch ||= matches;
+  }
+  return anyMatch;
 }
 
 function clearMatchesFilter(node: TestSuiteNode): void {
@@ -349,8 +327,6 @@ function isNodeSkipped(node: TestSuiteNode, ctx: RunCtx): boolean {
 
   const onlyHere = ctx.ancestorOnly || node.mode === "only";
   if (node.kind === "it") return !onlyHere;
-  // A describe with no `.only` on itself or an ancestor is still run if some descendant has `.only`;
-  // we need to recurse into it to reach that descendant, even though its own tests are skipped.
   return !onlyHere && !(node.subtreeHasOnly ?? false);
 }
 
@@ -412,8 +388,7 @@ async function runNode(
 
     if (error) {
       const children = failedChildren(node, nodes);
-      // Count each reported child once; fall back to counting the suite itself
-      // only when it has none, so an empty-but-broken suite isn't invisible.
+      // Count an empty failed suite as 1 failure so it isn't reported as 0 failed.
       const failedCount = Math.max(1, children.length);
       const counts: Counts = { total: failedCount, passed: 0, failed: failedCount, skipped: 0 };
       const result: TestResult = {
@@ -470,7 +445,6 @@ async function runNode(
     return { result, counts };
   }
 
-  // Leaf test.
   if (isNodeSkipped(node, ctx)) {
     return buildSkippedResult(node);
   }
@@ -515,14 +489,14 @@ function countTests(node: TestSuiteNode): number {
 export async function runTests(
   nodes: TestSuiteNode[],
   emit: (message: AgentMessage) => void,
-  verbose: boolean = false,
+  _verbose: boolean = false,
   options: RunOptions = {},
 ): Promise<RunSummary> {
   emitMessage = emit;
   currentSuite = undefined;
   acknowledgeSteps = options.acknowledgeSteps === true;
   try {
-    return await runAll(nodes, emit, verbose, options.testNamePattern);
+    return await runAll(nodes, emit, options.testNamePattern);
   } finally {
     emitMessage = () => {};
     currentSuite = undefined;
@@ -530,24 +504,16 @@ export async function runTests(
   }
 }
 
-async function runAll(
-  nodes: TestSuiteNode[],
-  emit: (message: AgentMessage) => void,
-  verbose: boolean,
-  testNamePattern: string | undefined,
-): Promise<RunSummary> {
+async function runAll(nodes: TestSuiteNode[], emit: (message: AgentMessage) => void, testNamePattern: string | undefined): Promise<RunSummary> {
   const start = Date.now();
-  void verbose; // reserved for host-side lifecycle/progress logging; error details always include stacks now.
 
   await collectAll(nodes);
-  // `.map` (not `.some`) so every node's `subtreeHasOnly` gets computed - `.some` would short-circuit
-  // once it found one `.only` and skip populating the flag for later siblings' own subtrees.
-  const anyOnly = nodes.map((node) => computeSubtreeHasOnly(node)).some(Boolean);
-  // Set or cleared on every run: --watch runs the same registry again, possibly with a different pattern.
-  const pattern = testNamePattern === undefined ? undefined : new RegExp(testNamePattern, "i");
-  for (const node of nodes) {
-    if (pattern === undefined) clearMatchesFilter(node);
-    else computeMatchesFilter(node, pattern, []);
+  const anyOnly = markSubtreeHasOnly(nodes);
+  // Recompute on every run since --watch reuses the registry across runs.
+  if (testNamePattern === undefined) {
+    nodes.forEach(clearMatchesFilter);
+  } else {
+    markMatchingFilter(nodes, new RegExp(testNamePattern, "i"), []);
   }
   const rootCtx: RunCtx = { anyOnly, ancestorSkipped: false, ancestorOnly: false };
 

@@ -1,10 +1,6 @@
 /// <reference types="../../../src/agent-runtime/globals.d.ts" />
-// Deep equality of frida-java-bridge wrappers: a wrapper stands for a live Java object, so two wrappers are equal when
-// they refer to the same object (JNI IsSameObject), not when their JNI references, fields or contents match. Class
-// wrappers (Java.use) are equal when they refer to the same class. Skipped where the target has no Java VM.
 import JavaBridge from "frida-java-bridge";
 
-// The bridge's typings model each class's members; these tests only need a few of them.
 const Java = JavaBridge as any;
 
 const describeJava = Java.available ? describe : describe.skip;

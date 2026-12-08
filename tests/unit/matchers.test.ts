@@ -1,8 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import { createMatcher } from "../../src/agent-runtime/matchers.js";
 
-// The matchers are plain TypeScript; their messages must stay readable for large values: a failed assertion on a list
-// of 1,258 export names once printed all of them, a 16 KB line. Values in messages are cut as the diff's are.
 const messageOf = (assertion: () => void): string => {
   try {
     assertion();
@@ -54,7 +52,6 @@ describe("matcher messages", () => {
     );
     expect(messageOf(() => createMatcher<object[]>([value]).toContainEqual({ value: 1 }))).not.toContain("name: undefined");
     expect(messageOf(() => createMatcher({ a: value }).toHaveProperty("a", {}))).not.toContain("name: undefined");
-    // toMatchObject requires an expected property to exist, so an undefined one is part of what it checks
     expect(messageOf(() => createMatcher<object>({}).toMatchObject({ name: undefined }))).toContain("name: undefined");
   });
 

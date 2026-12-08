@@ -9,10 +9,7 @@ export const STATUS_SYMBOLS: Record<TestStatus, string> = {
   skipped: "➖",
 };
 
-/**
- * `stack` without its leading lines that repeat `message`, which is printed above it: GumJS stacks start with it, after
- * the error's name (`Error: ...`, `AssertionError: ...`). A stack that does not start with the message is kept whole.
- */
+// Strip GumJS's leading "ErrorName: message" line so it isn't printed twice.
 export function stackFrames(stack: string, message: string): string {
   const name = /^[A-Za-z_$][\w$.]*(?=:|\n|$)/.exec(stack)?.[0];
   const headers = name === undefined ? [message] : [`${name}: ${message}`, ...(message === "" ? [name] : []), message];
@@ -47,10 +44,6 @@ function formatTestResult(node: TestResult, depth: number, lines: string[]): voi
   }
 }
 
-/**
- * A suite's header and its tree of results, each failed test followed by its error, diff and stack frames. Text from the
- * agent is escaped (see `escapeControlChars`).
- */
 export function formatTestSuiteResult(suite: TestSuiteResult): string {
   const symbol = STATUS_SYMBOLS[suite.status] || "?";
   const lines = [`${symbol} Test suite "${safe(suite.name)}" ${suite.status}:`];
@@ -58,11 +51,7 @@ export function formatTestSuiteResult(suite: TestSuiteResult): string {
   return lines.join("\n");
 }
 
-/**
- * Prints a suite as one block to stdout, errors included: printed to stdout and stderr, which CI logs merge in no fixed
- * order, an error could show up above its suite's header or between unrelated tests. stderr is left to the logger's
- * warnings. (With `--reporter ndjson`, `console.log` writes to stderr, so the block stays in one piece there too.)
- */
+// Print errors on the same stream as suite headers so CI logs don't interleave stdout and stderr out of order.
 export function printTestSuiteResult(suite: TestSuiteResult): void {
   console.log(formatTestSuiteResult(suite));
   if (!suite.testResult && suite.status !== "skipped") {

@@ -11,7 +11,6 @@ interface Counts {
 
 export interface AbortedRun {
   summary: RunSummary;
-  /** Suite results the host made up for the suites the agent never finished, in run order. */
   synthesizedSuites: TestSuiteResult[];
 }
 
@@ -23,10 +22,6 @@ const STEP_LABEL: Record<StepKind, string> = {
   afterAll: "an afterAll hook",
 };
 
-/**
- * Follows a run through the agent's messages, so that when the run is cut short (the target crashed, or the agent's
- * thread stopped responding) the host can still report what ran, which step was running, and what never ran.
- */
 export class RunTracker {
   private readonly startedAt: number;
   private plan: PlannedSuite[] = [];
@@ -39,7 +34,6 @@ export class RunTracker {
     this.startedAt = now();
   }
 
-  /** The step the agent announced last, until the test it belongs to (or its suite) finishes. */
   get currentStep(): StepStarted | undefined {
     return this.step;
   }
@@ -73,7 +67,6 @@ export class RunTracker {
     }
   }
 
-  /** Builds the summary of a run that ended with `abort`, marking the running step failed and everything after it incomplete. */
   abort(abort: RunAbort): AbortedRun {
     let counts: Counts = { total: 0, passed: 0, failed: 0, skipped: 0 };
     let incomplete = 0;
@@ -93,7 +86,7 @@ export class RunTracker {
       ...(step?.location !== undefined && { location: step.location }),
     });
 
-    // A root-level hook was running: report it as a suite of its own, the way the agent reports a failing root afterAll.
+    // Represent a crashed/blocked root hook as a synthetic suite, matching root afterAll failures.
     if (step !== undefined && step.suite === undefined) {
       const name = `${step.step} hook`;
       synthesizedSuites.push({ name, status: "failed", testResult: failedResult(name) });
@@ -122,7 +115,6 @@ export class RunTracker {
       const testResult = buildTree(suiteName, leaves);
       counts = add(counts, countResult(testResult));
       if (notRun > 0) {
-        // Shown as one entry, but counted as the `notRun` tests it stands for.
         testResult.children?.push({
           name: `${notRun} test(s) not run`,
           status: "failed",
@@ -154,7 +146,7 @@ export class RunTracker {
       counts = add(counts, { total: suite.tests, passed: 0, failed: suite.tests, skipped: 0 });
     }
 
-    // Aborted before the agent even sent its plan (e.g. while collecting describe bodies): nothing else says the run failed.
+    // Aborted before run-started arrived (e.g. during describe collection).
     if (this.plan.length === 0 && synthesizedSuites.length === 0 && this.finishedSuites.length === 0) {
       const name = "(run did not start)";
       synthesizedSuites.push({
@@ -184,17 +176,12 @@ function statusCount(status: TestStatus): Counts {
   return { total: 1, passed: status === "passed" ? 1 : 0, failed: status === "failed" ? 1 : 0, skipped: status === "skipped" ? 1 : 0 };
 }
 
-/** Counts the leaves of a result tree. A describe without children counts only when it failed, as the agent does. */
 export function countResult(result: TestResult): Counts {
   if (result.children === undefined) return statusCount(result.status);
   if (result.children.length === 0) return result.status === "failed" ? statusCount("failed") : { total: 0, passed: 0, failed: 0, skipped: 0 };
   return result.children.reduce<Counts>((counts, child) => add(counts, countResult(child)), { total: 0, passed: 0, failed: 0, skipped: 0 });
 }
 
-/**
- * Rebuilds a suite's result tree from the leaves the host knows about. `path[0]` is the suite's top-level node; a
- * single-element path is a top-level `it`, which is the whole tree.
- */
 function buildTree(suiteName: string, leaves: { path: string[]; result: TestResult }[]): TestResult {
   const topLevelLeaf = leaves.find(({ path }) => path.length === 1);
   if (topLevelLeaf) return topLevelLeaf.result;
@@ -213,7 +200,7 @@ function buildTree(suiteName: string, leaves: { path: string[]; result: TestResu
     parent.children!.push(result);
   }
   setDescribeStatus(root);
-  // The suite was cut short, so it failed even if everything that finished in it passed.
+  // An aborted suite is always failed, even if all completed children passed.
   root.status = "failed";
   return root;
 }

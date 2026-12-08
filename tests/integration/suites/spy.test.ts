@@ -33,8 +33,6 @@ describe("fridaTest.spyOn", () => {
   });
 
   it("should preserve `this` binding to the spied-on object inside a custom mockImplementation", () => {
-    // Regression test: a mock implementation that relies on `this` (a very normal pattern when
-    // spying on an object's own method) must see the same `this` the real method would have had.
     const target = {
       state: "original-state",
       getState(): string {

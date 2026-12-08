@@ -1,5 +1,4 @@
-// `any` (not `unknown`) so a concretely-typed function - e.g. `fn((a: number, b: number) => a + b)` -
-// is assignable here; with `unknown` parameters, strict function-parameter variance would reject it.
+// `any` (not `unknown`) so typed callbacks like `(a: number) => a` remain assignable under strict function variance.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyFn = (...args: any[]) => any;
 
@@ -22,8 +21,8 @@ export interface Mock {
   mockClear(): Mock;
   mockReset(): Mock;
   mockRestore(): void;
-  mockImplementation(implementation: AnyFn): Mock;
-  mockImplementationOnce(implementation: AnyFn): Mock;
+  mockImplementation(impl: AnyFn): Mock;
+  mockImplementationOnce(impl: AnyFn): Mock;
   mockReturnValue(value: unknown): Mock;
   mockReturnValueOnce(value: unknown): Mock;
   mockResolvedValue(value: unknown): Mock;
@@ -37,13 +36,13 @@ export interface Mock {
 
 export const isMock = (value: unknown): value is Mock => typeof value === "function" && Array.isArray((value as Partial<Mock>).mock?.calls);
 
-export function createMockFunction(defaultImplementation: AnyFn | undefined, name: string): Mock {
+export function createMockFunction(defaultImpl: AnyFn | undefined, name: string): Mock {
   const calls: unknown[][] = [];
   const results: MockResult[] = [];
   const instances: unknown[] = [];
   const contexts: unknown[] = [];
   const onceQueue: AnyFn[] = [];
-  let persistentImplementation: AnyFn | undefined = defaultImplementation;
+  let persistentImpl: AnyFn | undefined = defaultImpl;
   let mockedName = name;
 
   function invoke(this: unknown, ...args: unknown[]): unknown {
@@ -51,7 +50,7 @@ export function createMockFunction(defaultImplementation: AnyFn | undefined, nam
     contexts.push(this);
     if (new.target !== undefined) instances.push(this);
 
-    const impl = onceQueue.shift() ?? persistentImplementation ?? ((): undefined => undefined);
+    const impl = onceQueue.shift() ?? persistentImpl ?? ((): undefined => undefined);
     try {
       const value = impl.apply(this, args);
       results.push({ type: "return", value });
@@ -88,7 +87,7 @@ export function createMockFunction(defaultImplementation: AnyFn | undefined, nam
   mock.mockReset = (): Mock => {
     mock.mockClear();
     onceQueue.length = 0;
-    persistentImplementation = undefined;
+    persistentImpl = undefined;
     return mock;
   };
 
@@ -96,13 +95,13 @@ export function createMockFunction(defaultImplementation: AnyFn | undefined, nam
     mock.mockReset();
   };
 
-  mock.mockImplementation = (implementation: AnyFn): Mock => {
-    persistentImplementation = implementation;
+  mock.mockImplementation = (impl: AnyFn): Mock => {
+    persistentImpl = impl;
     return mock;
   };
 
-  mock.mockImplementationOnce = (implementation: AnyFn): Mock => {
-    onceQueue.push(implementation);
+  mock.mockImplementationOnce = (impl: AnyFn): Mock => {
+    onceQueue.push(impl);
     return mock;
   };
 
@@ -126,6 +125,6 @@ export function createMockFunction(defaultImplementation: AnyFn | undefined, nam
   return mock;
 }
 
-export function fn(implementation?: AnyFn): Mock {
-  return createMockFunction(implementation, "fn()");
+export function fn(impl?: AnyFn): Mock {
+  return createMockFunction(impl, "fn()");
 }

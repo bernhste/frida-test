@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// CLI integration checks, against a real Frida target spawned with -f, that frida-test:
-// - with -g/--test-name-pattern, runs only the tests whose full name matches, and skips the hooks of the others,
-// - with --reporter ndjson, streams one JSON record per line to stdout, and prints for people to stderr,
-// - reports where each test was declared and what it logged, in the records and the JSON report,
-// - reports the expected and received values of a failed comparison, without the undefined properties toEqual ignores,
-//   and prints their diff with the results to stdout, under the failed test,
-// - reports and prints error stacks with paths relative to the current directory, like `location.file`, and prints a
-//   failure's message only once.
-//
-// Usage: node tests/integration/cli/reporting.mjs <frida-test device options> -f <target>
-//   -U -f com.android.settings   Android device or emulator (npm run test:integration:cli:android)
-//
-// Needs the host CLI to be built (npm run build).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -25,10 +12,8 @@ const fixture = path.join("tests", "integration", "cli", "fixtures", "reporting"
 const targetArgs = process.argv.slice(2);
 const RUN_TIMEOUT_MS = 120_000;
 
-/** What the frida-test runs of the current check printed (stdout and stderr), shown if the check fails. */
 let cliOutput = "";
 
-/** Runs the CLI (from the repository root) to completion; resolves with its exit code, stdout, stderr and JSON report. */
 async function runCli(args) {
   const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
   const outPath = path.join(outDir, "report.json");
@@ -59,7 +44,6 @@ async function runCli(args) {
   }
 }
 
-/** Finds the leaf result named `name` in a suite's result tree. */
 function findTest(report, name) {
   const visit = (node) => (node.name === name && !node.children ? node : (node.children ?? []).map(visit).find(Boolean));
   return report.testSuitesResults.map((suite) => suite.testResult && visit(suite.testResult)).find(Boolean);
@@ -88,8 +72,6 @@ const cases = [
       assert.equal(failed.error.matcher, "toEqual");
       assert.equal(failed.error.expected, '{\n  host: "example.org",\n  pins: [\n    "a",\n    "c",\n  ],\n}');
       assert.equal(failed.error.actual, '{\n  host: "example.org",\n  pins: [\n    "a",\n    "b",\n  ],\n}');
-      // Errors, and their diffs, are printed to stdout with the results, right under their test: CI logs merge stdout
-      // and stderr in no fixed order.
       assert.match(stdout, /- Expected\n\s*\+ Received/);
       assert.match(stdout, /-\s+"c",\n\s*\+\s+"b",/);
       assert.match(stdout, /fails with a diff \(\d+ms\)\n\s+Error: Expected \{/, "the error follows its test's line");
@@ -100,11 +82,9 @@ const cases = [
       assert.equal(values.error.actual, '{\n  type: "int",\n  value: 42,\n}');
       assert.doesNotMatch(stdout, /name: undefined/, "the diff must not show the undefined property toEqual ignores");
 
-      // The test's own frame in the stack has the same path as its location, in the report and in the output.
       const testFrame = new RegExp(`^\\s+at .*?\\(?${fixture.replace(/[.\\/]/g, "\\$&")}:10:\\d+\\)?$`, "m");
       assert.match(failed.error.stack, testFrame, `error.stack:\n${failed.error.stack}`);
       assert.doesNotMatch(failed.error.stack, /\(\.\.\/|at \.\.\//, `no frame may keep a source-map path:\n${failed.error.stack}`);
-      // The report's stack still starts with the error's message; the output prints the message once.
       assert.ok(failed.error.stack.includes(failed.error.message), "the JSON report's stack keeps its message");
       assert.match(stdout, testFrame);
       assert.equal(stdout.split(" to equal ").length, 3, "each failure's message is printed once, not again with its stack");
@@ -162,7 +142,6 @@ for (const [name, run] of cases) {
   } catch (error) {
     failed++;
     console.log(`✗ ${name}\n  ${error instanceof Error ? error.message : String(error)}`);
-    // The output of the frida-test runs of this check, which is only shown when it fails.
     console.log(cliOutput.replace(/\n$/, "").replace(/^/gm, "    | "));
   }
 }

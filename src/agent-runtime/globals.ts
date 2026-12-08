@@ -16,7 +16,7 @@ declare global {
   function afterAll(fn: HookFn): void;
   function expect<T>(actual: T): Matchers<T>;
   function spyOn<T extends object, K extends keyof T>(target: T, key: K): Mock;
-  function fn(implementation?: AnyFn): Mock;
+  function fn(impl?: AnyFn): Mock;
   var fridaTest: FridaTest;
 }
 
