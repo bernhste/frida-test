@@ -70,7 +70,7 @@ describe("Value equality", () => {
     // QuickJS exposes the fields of Module and DebugSymbol as getters on their prototype, V8 as own properties: both
     // must compare (and print) them alike. Two modules of the platform's C library: getpid is in the first.
     const [libcName, otherName] = Process.platform === "darwin" ? ["libsystem_kernel.dylib", "libsystem_c.dylib"] : ["libc.so", "libm.so"];
-    const escape = (name: string) => name.replace(/[.]/g, "\\.");
+    const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const libc = () => Process.getModuleByName(libcName);
     const other = () => Process.getModuleByName(otherName);
     const symbolOf = (name: string) => DebugSymbol.fromAddress(libc().getExportByName(name));
