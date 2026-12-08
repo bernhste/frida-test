@@ -31,18 +31,11 @@ This runs `src/host/collector.ts` and `src/host/bundler.ts` (`frida-compile` + T
 
 ## 3. Running Against a Target
 
-### Devcontainer Host Bridge (`FRIDA_HOST` & `ADB_SERVER_SOCKET`)
+### Devcontainer Host Bridge (`ADB_SERVER_SOCKET`)
 
-Inside `.devcontainer/`, `.devcontainer/host-services-start.sh` exposes host services into the container via `host.docker.internal`:
+In the devcontainer, `adb` runs on the **host machine**, managed on the host via `.devcontainer/host-services.sh {status|start|stop|restart|check}` (run automatically with `start` on container startup, which checks host requirements and warns if `adb` or `socat` on Linux is missing). The container reaches it via:
 
 - `ADB_SERVER_SOCKET=tcp:host.docker.internal:5037` (used automatically by `adb`)
-- `FRIDA_HOST=host.docker.internal:27042` (host `frida-server`)
-
-To run against the host `frida-server` (for example, attaching to a host process by PID or spawning a binary on the host):
-
-```sh
-node ./bin/frida-test.js -H "${FRIDA_HOST}" -p <pid> ./tests/integration/suites
-```
 
 ### Android Device or Emulator (USB / `adb`)
 

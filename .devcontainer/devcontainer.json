@@ -5,10 +5,12 @@
   },
   "remoteUser": "vscode",
   "runArgs": ["--add-host=host.docker.internal:host-gateway"],
-  "initializeCommand": "bash .devcontainer/host-services-start.sh",
+  "initializeCommand": "bash .devcontainer/host-services.sh start",
   "containerEnv": {
-    "FRIDA_HOST": "host.docker.internal:27042",
     "ADB_SERVER_SOCKET": "tcp:host.docker.internal:5037"
+  },
+  "portsAttributes": {
+    "5037": { "onAutoForward": "ignore" }
   },
   "mounts": [
     "source=${localWorkspaceFolderBasename}-bashhistory,target=/commandhistory,type=volume",
@@ -22,6 +24,10 @@
   },
   "customizations": {
     "vscode": {
+      "settings": {
+        "remote.autoForwardPorts": false,
+        "remote.restoreForwardedPorts": false
+      },
       "extensions": ["esbenp.prettier-vscode", "DavidAnson.vscode-markdownlint"]
     }
   }
