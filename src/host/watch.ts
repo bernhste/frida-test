@@ -59,8 +59,7 @@ export interface WatchLoop {
 
 /**
  * On every filesystem change under `srcPaths`, re-collects the test suites (so added/removed
- * files are picked up), rebundles the agent (benefiting from the bundle cache for anything
- * unchanged), reloads it into the already-attached target without re-spawning or re-attaching,
+ * files are picked up), rebundles the agent, reloads it into the already-attached target without re-spawning or re-attaching,
  * and re-runs. A failed cycle (e.g. a suite that throws while loading) is reported, sets a non-zero
  * exit code and keeps watching. Changes that arrive while a run is already in progress are coalesced into a single
  * follow-up run once the current one finishes, rather than queued individually.

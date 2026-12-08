@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import type { TestError } from "../protocol.js";
+import { escapeControlChars } from "../sanitize.js";
 
 export type DiffLine = { kind: "same" | "expected" | "actual"; text: string };
 
@@ -39,8 +40,10 @@ export function diffLines(expected: string, actual: string): DiffLine[] {
  * error carries no values to compare.
  */
 export function formatErrorDiff(error: TestError): string[] {
-  const { expected, actual } = error;
-  if (expected === undefined || actual === undefined) return [];
+  if (error.expected === undefined || error.actual === undefined) return [];
+  // Escaped before they are colored, which adds escape sequences of its own.
+  const expected = escapeControlChars(error.expected);
+  const actual = escapeControlChars(error.actual);
   if (expected === actual) {
     // Only toBe can fail on values that look the same: they are equal, but not the same object.
     return [chalk.dim(`Received: ${firstLine(actual)} (equal in structure, but not the same object)`)];

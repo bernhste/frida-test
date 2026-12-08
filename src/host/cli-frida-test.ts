@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import type { Device } from "frida";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import { bundleAgent, type BundleAgentOptions } from "./bundler.js";
 import { CliError, parseCliOptions } from "./cli-options.js";
@@ -14,6 +15,7 @@ import { writeRunSummaryJson } from "./reporter/json.js";
 import { NdjsonReporter } from "./reporter/ndjson.js";
 import { printSummary } from "./reporter/summary.js";
 import { failedFileSummary, mergeRunSummaries } from "./run-summary.js";
+import { escapeControlChars } from "./sanitize.js";
 import { TestRunner, type TestRunnerOptions } from "./runner.js";
 import { resolveTarget, type SpawnSettings, type Target, type TargetDef } from "./target.js";
 import { startWatchLoop } from "./watch.js";
@@ -138,6 +140,15 @@ async function main(): Promise<void> {
 
   logger.setVerbose(options.verbose);
 
+  if (
+    typeof options.device === "object" &&
+    "host" in options.device &&
+    options.device.token !== undefined &&
+    options.device.certificate === undefined
+  ) {
+    logger.warn("--token without --certificate: the token is sent to the frida-server unencrypted");
+  }
+
   const { srcPaths: positionals, target: targetDef, delay, timeout } = options;
   let spawn = options.spawn;
   const runnerOptions: TestRunnerOptions = options.runner;
@@ -258,14 +269,29 @@ async function main(): Promise<void> {
 }
 
 /**
- * With `--stdio pipe`, prints what spawned programs write to stdout and stderr, as frida's CLI does. Returns a function
- * that stops it, which must be called: the connected handler keeps the event loop alive.
+ * With `--stdio pipe`, prints what spawned programs write to stdout and stderr, as frida's CLI does, but with control
+ * characters escaped (see `escapeControlChars`): a test can write to the target's stdout too. Returns a function that
+ * stops it, which must be called: the connected handler keeps the event loop alive.
  */
 function forwardSpawnedOutput(device: Device, spawn: SpawnSettings): () => void {
   if (spawn.stdio !== "pipe") return () => {};
+  // One decoder per stream, so a character split between two chunks is decoded whole.
+  const decoders = new Map<string, StringDecoder>();
   const onOutput = (pid: number, fd: number, data: Buffer): void => {
-    if (ndjson !== undefined) ndjson.targetOutput(pid, fd, data);
-    else (fd === 2 ? process.stderr : process.stdout).write(data);
+    if (ndjson !== undefined) {
+      ndjson.targetOutput(pid, fd, data);
+      return;
+    }
+    const key = `${pid}:${fd}`;
+    let decoder = decoders.get(key);
+    if (decoder === undefined) {
+      decoder = new StringDecoder("utf8");
+      decoders.set(key, decoder);
+    }
+    // Frida reports the end of a stream as an empty chunk.
+    const text = data.length === 0 ? decoder.end() : decoder.write(data);
+    if (data.length === 0) decoders.delete(key);
+    if (text !== "") (fd === 2 ? process.stderr : process.stdout).write(escapeControlChars(text));
   };
   device.output.connect(onOutput);
   return () => device.output.disconnect(onOutput);

@@ -139,12 +139,15 @@ export const afterAll = (fn: HookFn): void => {
   currentFrame().hooks.afterAll.push(fn);
 };
 
+/** `value` if it is a string, else undefined: the host rejects a result whose error fields are not strings. */
+const stringOrUndefined = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
 function serializeError(err: unknown): TestError {
   if (err instanceof AssertionError && err.expected !== undefined && err.actual !== undefined) {
-    return { message: err.message, stack: err.stack, matcher: err.matcher, expected: err.expected, actual: err.actual };
+    return { message: String(err.message), stack: stringOrUndefined(err.stack), matcher: err.matcher, expected: err.expected, actual: err.actual };
   }
   if (err instanceof Error) {
-    return { message: err.message, stack: err.stack };
+    return { message: String(err.message), stack: stringOrUndefined(err.stack) };
   }
   return { message: String(err) };
 }

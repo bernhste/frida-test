@@ -14,9 +14,10 @@ import type {
   TestResult,
   TestSuiteResult,
 } from "./protocol.js";
-import { isAgentMessage } from "./protocol.js";
+import { isAgentMessage, isAgentMessageType, isRunSummary } from "./protocol.js";
 import { printTestSuiteResult } from "./reporter/console.js";
 import { RunTracker } from "./run-tracker.js";
+import { escapeControlChars, escapeControlCharsDeep } from "./sanitize.js";
 import type { Target } from "./target.js";
 import { resolveLocation, resolveLocations, TestOutputCollector, type OutputCursor } from "./test-output.js";
 
@@ -62,6 +63,8 @@ export const DEFAULT_WATCHDOG_GRACE_MS = 5000;
 const DETACH_REPORT_WAIT_MS = 1000;
 // Killing or detaching from a target whose agent thread is blocked must not hang the CLI.
 const ABORT_CLEANUP_TIMEOUT_MS = 5000;
+// The longest delay setTimeout() keeps; a longer one fires at once.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Whether `promise` settled within `ms`, either way. */
 async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
@@ -143,8 +146,10 @@ export class TestRunner {
     script.message.connect((message, data) => this.onMessage(script, message, data));
     const printLog = script.logHandler;
     script.logHandler = (level: LogLevel, text: string): void => {
-      this.onLog(level, text);
-      printLog(level, text);
+      // What a test logs is printed as it is otherwise: escape sequences in it would reach the terminal.
+      const safeText = escapeControlChars(text);
+      this.onLog(level, safeText);
+      printLog(level, safeText);
     };
     script.destroyed.connect(() => {
       this.fatalError ??= new Error("Script was destroyed unexpectedly");
@@ -259,7 +264,7 @@ export class TestRunner {
         // 'runTests'". Frida does not guarantee that the `error` message arrives before `load()` resolves, so it may
         // only be known now: report it instead of the RPC failure.
         this.endRun();
-        throw this.fatalError ?? error;
+        throw this.fatalError ?? untrustedError(error);
       }
     }
     this.endRun();
@@ -270,9 +275,13 @@ export class TestRunner {
     if (this.fatalError !== undefined) {
       throw this.fatalError;
     }
+    if (!isRunSummary(outcome.summary)) {
+      throw new Error("The agent's runTests() returned a malformed run summary");
+    }
+    const summary = escapeControlCharsDeep(outcome.summary);
     // The summary repeats the results the agent already reported suite by suite, as separate objects.
     const summaryOutput = output.cursor();
-    for (const suite of outcome.summary.testSuitesResults) {
+    for (const suite of summary.testSuitesResults) {
       if (suite.testResult !== undefined) resolveLocations(suite.testResult, this.projectRoot());
       summaryOutput.attachSuite(suite);
     }
@@ -280,7 +289,7 @@ export class TestRunner {
       // --pause and no test resumed the target: let it run now, as it would have without the flag.
       await this.resumeTarget().catch((error: unknown) => logger.warn(`Failed to resume the target: ${(error as Error).message}`));
     }
-    return outcome.summary;
+    return summary;
   }
 
   private endRun(): void {
@@ -331,15 +340,15 @@ export class TestRunner {
     if (reason === "application-requested" || this.activeRun === undefined) return;
     let message = `the target detached (${reason})`;
     if (crash) {
-      message += `: ${crash.summary}`;
-      if (crash.report) logger.error(`Crash report:\n${crash.report}`);
+      message += `: ${escapeControlChars(crash.summary)}`;
+      if (crash.report) logger.error(`Crash report:\n${escapeControlChars(crash.report)}`);
     }
     this.abortRun({ reason: "crashed", message });
   }
 
   private armWatchdog(timeoutMs: number): void {
     this.clearWatchdog();
-    const waitMs = timeoutMs + (this.options.watchdogGraceMs ?? DEFAULT_WATCHDOG_GRACE_MS);
+    const waitMs = Math.min(timeoutMs + (this.options.watchdogGraceMs ?? DEFAULT_WATCHDOG_GRACE_MS), MAX_TIMER_MS);
     this.watchdog = setTimeout(() => {
       this.abortRun({
         reason: "timeout",
@@ -395,17 +404,23 @@ export class TestRunner {
 
   private onMessage(script: Script, message: Message, _data: Buffer | null): void {
     if (message.type === "error") {
-      this.fatalError = new Error(message.stack ?? message.description);
+      this.fatalError = new Error(escapeControlChars(String(message.stack ?? message.description)));
       return;
     }
 
-    const payload = message.payload;
-    if (!isAgentMessage(payload)) {
-      if (this.verbose) {
-        logger.info(`Ignoring non-agent message: ${JSON.stringify(payload)}`);
+    // The agent runs the test files, which are not trusted: act only on messages of the expected shape, and escape the
+    // text in them before it is kept, printed or reported.
+    const received: unknown = message.payload;
+    if (!isAgentMessage(received)) {
+      const type = typeof received === "object" && received !== null ? (received as { type?: unknown }).type : undefined;
+      if (isAgentMessageType(type)) {
+        logger.warn(`Ignoring a malformed "${type}" message from the agent.`);
+      } else if (this.verbose) {
+        logger.info(`Ignoring non-agent message: ${JSON.stringify(received)}`);
       }
       return;
     }
+    const payload = escapeControlCharsDeep(received);
 
     this.resolvePayloadLocations(payload);
 
@@ -509,6 +524,12 @@ export class TestRunner {
         break;
     }
   }
+}
+
+/** `error`, an error of the RPC call whose message the agent may have chosen, with its message escaped. */
+function untrustedError(error: unknown): unknown {
+  if (error instanceof Error) error.message = escapeControlChars(error.message);
+  return error;
 }
 
 /** The tests a run has reported a `test` event for, by path; tests with the same path are counted. */

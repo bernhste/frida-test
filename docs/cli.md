@@ -29,7 +29,7 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `-H, --host <host>` | Connect to remote frida-server on HOST |
 | `--certificate <cert>` | Speak TLS with HOST, expecting CERTIFICATE |
 | `--origin <origin>` | Connect to remote server with "Origin" header set to ORIGIN |
-| `--token <token>` | Authenticate with HOST using TOKEN |
+| `--token <token>` | Authenticate with HOST using TOKEN. Prefer `FRIDA_TOKEN`, which other users can't see in the process list, and `--certificate`: without it the token is sent unencrypted (see [Security](./security.md#remote-devices)) |
 | `--keepalive-interval <interval>` | Set keepalive interval in seconds, or 0 to disable (defaults to -1) |
 | `--device-option <option>` | Override a backend-specific option, such as `control-endpoint=(string)localabstract:/my-frida-server` (types: `string`, `bool`, `int`) |
 | `-f, --file <target>` | Spawn FILE |
@@ -37,7 +37,7 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `-n, --attach-name <name>` | Attach to NAME |
 | `-N, --attach-identifier <id>` | Attach to IDENTIFIER |
 | `-p, --attach-pid <pid>` | Attach to PID |
-| `--stdio <inherit\|pipe>` | Stdio behavior when spawning (defaults to `inherit`); with `pipe`, the program's output is printed by `frida-test` |
+| `--stdio <inherit\|pipe>` | Stdio behavior when spawning (defaults to `inherit`); with `pipe`, the program's output is printed by `frida-test`, with control characters escaped |
 | `--env <KEY=VALUE>` | Set an environment variable when spawning (may be used multiple times) |
 | `--aux <option>` | Set aux option when spawning, such as `uid=(int)42` (types: `string`, `bool`, `int`) |
 | `--realm <native\|emulated>` | Realm to attach in |
@@ -45,12 +45,12 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `--disable-unwind-broker` | Disable the unwind broker |
 | `--disable-exit-monitor` | Disable the exit monitor. Messages a test sends right before the target exits can then get lost |
 | `--disable-thread-suspend-monitor` | Disable the thread suspend monitor |
-| `--linker-notifier-offset <offset>` | Add a linker notifier OFFSET (may be specified multiple times) |
+| `--linker-notifier-offset <offset>` | Add a linker notifier OFFSET, decimal or `0x` hex (may be specified multiple times) |
 | `-o, --out <path>` | Path of the output file for the JSON report (default: disabled; see [JSON Report](./reports.md#json-report)) |
 | `-g, --test-name-pattern <regex>` | Run only the tests whose full name matches REGEX, case-insensitively; the others are reported as skipped (see [Filtering Tests by Name](./writing-tests.md#filtering-tests-by-name)) |
 | `--reporter <pretty\|ndjson>` | `ndjson` streams one JSON record per line to stdout, and prints for people to stderr (default: `pretty`; see [Streaming Results](./reports.md#streaming-results)) |
-| `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables) |
-| `-d, --delay <s>` | Start running the test suites after this many seconds (default: `0`) |
+| `-t, --timeout <s>` | Abort the run after this many seconds (default: `600`, `0` disables, at most `2147483`) |
+| `-d, --delay <s>` | Start running the test suites after this many whole seconds (default: `0`, at most `2147483`) |
 | `--runtime <qjs\|v8>` | Script runtime to run the tests in (default: Frida's default, QuickJS) |
 | `--isolate` | Run each test file in a freshly spawned target, killed afterwards (requires `-f`; see [Isolating Test Files](#isolating-test-files)) |
 | `--pause` | Leave the spawned target paused until a test calls [`fridaTest.resume()`](./mocking.md#resuming-a-paused-target); resumed after the run if no test did (requires `-f`) |
@@ -62,7 +62,7 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 
 ## Watch Mode
 
-With `-w`/`--watch`, after the first run `frida-test` keeps the target process attached and watches `<dir...>` for changes. On a change it re-collects the test suites (so added/removed files are picked up), rebundles (reusing the [bundle cache](#agent-bundle-caching) for anything unchanged), and reloads the bundle into the *same* attached process - no re-spawn, no re-attach, no `-d` delay - before re-running and printing a fresh summary. Changes that arrive while a run is already in progress are coalesced into a single follow-up run rather than queued one-by-one. If a suite throws while the bundle loads (for example by touching `ObjC.classes` at the top level on Android), the error and its stack are printed and watching continues, including when this happens on the first run; the next save re-runs. Press Ctrl+C to stop.
+With `-w`/`--watch`, after the first run `frida-test` keeps the target process attached and watches `<dir...>` for changes. On a change it re-collects the test suites (so added/removed files are picked up), rebundles, and reloads the bundle into the *same* attached process - no re-spawn, no re-attach, no `-d` delay - before re-running and printing a fresh summary. Changes that arrive while a run is already in progress are coalesced into a single follow-up run rather than queued one-by-one. If a suite throws while the bundle loads (for example by touching `ObjC.classes` at the top level on Android), the error and its stack are printed and watching continues, including when this happens on the first run; the next save re-runs. Press Ctrl+C to stop.
 
 If a run [crashes](./writing-tests.md#crashes) the target or [blocks the agent's thread](./writing-tests.md#timeouts), the target can't run another agent, so watch mode stops with an error; restart `frida-test` to continue. `--watch` can't be combined with `--isolate`.
 
@@ -74,17 +74,9 @@ By default every test file runs in one agent inside one target process, so state
 
 `--runtime qjs` or `--runtime v8` loads the agent into that GumJS runtime, to test code whose behaviour differs between them (performance, `Error.stack` format, language features). Without it, Frida picks its default runtime (QuickJS).
 
-## Agent Bundle Caching
+## Agent Bundling
 
-Bundling (`frida-compile` plus typechecking) is skipped when nothing that could change the bundle or its typecheck has changed; there is nothing to configure. Bundles are kept in `.frida-test-cache/bundles/`. A cached bundle is used only if all of these are unchanged:
-
-- the versions of frida-compile, frida and Node.js, and frida-test's agent runtime;
-- your `tsconfig.json` and any config it `extends`;
-- every TypeScript file in your project (`.ts`, `.tsx`, `.mts`, `.cts`, `.d.ts`; `node_modules` and dot-directories aside), so a change to a type-only import or a declaration file is typechecked again;
-- `package.json` and the lockfile, which pin the `@types` packages;
-- every file the bundle was built from, including modules under `node_modules`, listed in a manifest next to the bundle that is read from its source map.
-
-Editing a TypeScript file the tests don't use also recompiles; that costs time, never correctness. `-k`/`--keep` always recompiles, so there's a fresh workdir to inspect.
+Every run (and, in watch mode, every re-run) compiles the test files afresh with the frida-compile that `frida-test` depends on: nothing is cached, so the agent is always built from the test files as they are now. Compiling happens in a new temporary directory under `.frida-test-cache/` in your project, which is removed once the bundle is built; `-k`/`--keep` keeps it for inspection. `frida-test` refuses to work in a `.frida-test-cache` that is a symbolic link. The `.frida-test-cache/bundles/` directory of older versions is removed. See [Security](./security.md) for why.
 
 ## Exit codes
 

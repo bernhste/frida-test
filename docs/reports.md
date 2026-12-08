@@ -4,6 +4,8 @@
 
 Besides the console output, `frida-test` can write the results as a JSON report after the run (`-o`) or stream them as NDJSON while the run happens (`--reporter ndjson`).
 
+Text that comes from the agent (names, error messages and stacks, logged output) has its control characters (except tab and line feed), DEL, C1 controls and Unicode bidirectional overrides replaced by `\uXXXX` escapes, in the reports as in the console output (see [Security](./security.md#what-frida-test-protects)).
+
 ## JSON Report
 
 `-o <path>` writes the run's summary as JSON: counts (`total`, `passed`, `failed`, `skipped`), `durationMs`, and a result tree per suite in `testSuitesResults` (each node with `name`, `status` of `passed`, `failed` or `skipped`, `durationMs`, and `error` and `children` where they apply). A failed node may also carry `failureReason`: `timeout`, `crashed`, or `incomplete` for a test that never ran because the run was aborted. A run that was cut short by a crash or a blocked agent also has `aborted` (`{ reason, message }`) and `incomplete` (the number of tests that never ran, already included in `failed`).

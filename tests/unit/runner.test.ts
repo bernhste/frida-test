@@ -122,6 +122,60 @@ describe("TestRunner", () => {
     expect(session.detach).toHaveBeenCalled();
   });
 
+  describe("with an agent that is not trusted", () => {
+    const ESC = "\u001b";
+
+    it("escapes control characters in what the agent logs before printing it", async () => {
+      const { runner, logs, defaultLogHandler } = setup();
+      await runner.initialize();
+      logs(`${ESC}[2Jfake PASS\r`);
+      expect(defaultLogHandler).toHaveBeenCalledWith("info", "\\u001b[2Jfake PASS\\u000d");
+    });
+
+    it("escapes control characters in agent messages and in the run summary", async () => {
+      const events: unknown[] = [];
+      const { runner, send, script } = setup({ options: { onEvent: (event) => events.push(event) } });
+      const evil = { name: `${ESC}]52;c;aGk=${ESC}\\`, status: "passed", durationMs: 1 };
+      script.exports.runTests.mockResolvedValueOnce({
+        ...summary,
+        testSuitesResults: [{ name: evil.name, status: "passed", testResult: evil }],
+      } as RunSummary);
+      await runner.initialize();
+      const run = runner.runTests();
+      send({ type: "test-suite-started", name: evil.name });
+      const result = await run;
+      expect(JSON.stringify(events)).not.toContain(ESC);
+      expect(JSON.stringify(result)).not.toContain(ESC);
+      expect(result.testSuitesResults[0].name).toBe("\\u001b]52;c;aGk=\\u001b\\");
+      expect(JSON.stringify(log.mock.calls)).not.toContain(ESC);
+    });
+
+    it("ignores a malformed message of a known type, with a warning", async () => {
+      const events: unknown[] = [];
+      const { runner, send } = setup({ options: { onEvent: (event) => events.push(event) } });
+      await runner.initialize();
+      const run = runner.runTests();
+      send({ type: "test-suite-finished", name: "s", result: { name: "s", status: "passed", testResult: { name: "t", children: 7 } } });
+      await run;
+      expect(events).toEqual([]);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Ignoring a malformed "test-suite-finished" message'));
+    });
+
+    it("rejects a malformed run summary", async () => {
+      const { runner, script } = setup();
+      script.exports.runTests.mockResolvedValueOnce({ total: "all" } as unknown as RunSummary);
+      await runner.initialize();
+      await expect(runner.runTests()).rejects.toThrow(/malformed run summary/);
+    });
+
+    it("escapes the message of an error the RPC call failed with", async () => {
+      const { runner, script } = setup();
+      script.exports.runTests.mockRejectedValueOnce(new Error(`${ESC}[31mboom`));
+      await runner.initialize();
+      await expect(runner.runTests()).rejects.toThrow("\\u001b[31mboom");
+    });
+  });
+
   it("requires initialize() before runTests()", async () => {
     await expect(setup().runner.runTests()).rejects.toThrow(/not initialized/);
   });
@@ -129,7 +183,7 @@ describe("TestRunner", () => {
   it("runs tests via the agent export, passing verbose", async () => {
     const { runner, script } = setup();
     await runner.initialize();
-    expect(await runner.runTests()).toBe(summary);
+    expect(await runner.runTests()).toEqual(summary);
     expect(script.exports.runTests).toHaveBeenCalledWith(true, { acknowledgeSteps: true });
   });
 
@@ -240,7 +294,7 @@ describe("TestRunner", () => {
     it("a run without agent errors resolves with the agent's summary", async () => {
       const { runner } = setup();
       await runner.initialize();
-      await expect(runner.runTests()).resolves.toBe(summary);
+      await expect(runner.runTests()).resolves.toEqual(summary);
     });
 
     it("initialize() can be retried with a fixed bundle after the agent threw while loading", async () => {
@@ -253,7 +307,7 @@ describe("TestRunner", () => {
       expect(session.createScript).toHaveBeenLastCalledWith("FIXED");
       expect(device.resume).toHaveBeenCalledTimes(1);
       expect(runner.isInitialized).toBe(true);
-      await expect(runner.runTests()).resolves.toBe(summary);
+      await expect(runner.runTests()).resolves.toEqual(summary);
     });
 
     it("reload() rejects with the agent's error when it arrives during load, and runTests() keeps reporting it", async () => {
@@ -291,7 +345,7 @@ describe("TestRunner", () => {
       await runner.reload("FIXED");
 
       expect(session.createScript).toHaveBeenLastCalledWith("FIXED");
-      await expect(runner.runTests()).resolves.toBe(summary);
+      await expect(runner.runTests()).resolves.toEqual(summary);
     });
   });
 
@@ -333,7 +387,7 @@ describe("TestRunner", () => {
       await expect(runner.runTests()).rejects.toThrow(/destroyed unexpectedly/);
 
       await runner.reload("BUNDLE2");
-      await expect(runner.runTests()).resolves.toBe(summary);
+      await expect(runner.runTests()).resolves.toEqual(summary);
     });
 
     it("swallows a failure to unload the previous script and still loads the new one", async () => {
@@ -501,7 +555,7 @@ describe("TestRunner", () => {
         await jest.advanceTimersByTimeAsync(1000);
       }
       finish(summary);
-      await expect(run).resolves.toBe(summary);
+      await expect(run).resolves.toEqual(summary);
     });
 
     it("keeps watching a step across a resume request from inside it", async () => {
@@ -572,7 +626,7 @@ describe("TestRunner", () => {
       const { runner, detached } = setup();
       await runner.initialize();
       detached.emit("process-terminated", null);
-      await expect(runner.runTests()).resolves.toBe(summary);
+      await expect(runner.runTests()).resolves.toEqual(summary);
       detached.emit("application-requested", null);
     });
   });

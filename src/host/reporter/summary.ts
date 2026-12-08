@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import type { RunSummary } from "../protocol.js";
+import { escapeControlChars as safe } from "../sanitize.js";
 import { STATUS_SYMBOLS } from "./console.js";
 
 function formatDuration(ms: number): string {
@@ -27,10 +28,10 @@ export function printSummary(runSummary: RunSummary): void {
   console.log(chalk.bold("Test Suites"));
   for (const suite of testSuitesResults) {
     const symbol = STATUS_SYMBOLS[suite.status] || "?";
-    console.log(`  ${symbol} ${suite.name}`);
+    console.log(`  ${symbol} ${safe(suite.name)}`);
 
     if (suite.status === "failed" && suite.testResult?.error?.message) {
-      for (const line of suite.testResult.error.message.split("\n")) {
+      for (const line of safe(suite.testResult.error.message).split("\n")) {
         console.log(chalk.red(`      ${line}`));
       }
     }
@@ -38,7 +39,7 @@ export function printSummary(runSummary: RunSummary): void {
 
   if (aborted) {
     console.log();
-    console.log(chalk.red.bold(`Run aborted (${aborted.reason}): `) + chalk.red(aborted.message));
+    console.log(chalk.red.bold(`Run aborted (${aborted.reason}): `) + chalk.red(safe(aborted.message)));
   }
 
   console.log();

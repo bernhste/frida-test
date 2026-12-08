@@ -100,10 +100,120 @@ const AGENT_MESSAGE_TYPES: Record<AgentMessage["type"], true> = {
   "run-finished": true,
 };
 
-export function isAgentMessage(value: unknown): value is AgentMessage {
-  if (typeof value !== "object" || value === null) return false;
-  const { type } = value as { type?: unknown };
+/** Whether `type` names a message of the agent; `isAgentMessage` also checks the message's fields. */
+export function isAgentMessageType(type: unknown): type is AgentMessage["type"] {
   return typeof type === "string" && Object.hasOwn(AGENT_MESSAGE_TYPES, type);
+}
+
+/** How deep a result tree may nest (describes in describes); deeper trees are rejected rather than walked. */
+export const MAX_RESULT_DEPTH = 256;
+
+const TEST_STATUSES: readonly unknown[] = ["passed", "failed", "skipped"] satisfies TestStatus[];
+const FAILURE_REASONS: readonly unknown[] = ["timeout", "crashed", "incomplete"] satisfies FailureReason[];
+const STEP_KINDS: readonly unknown[] = ["test", "beforeEach", "afterEach", "beforeAll", "afterAll"] satisfies StepKind[];
+
+type Fields = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
+const isString = (value: unknown): value is string => typeof value === "string";
+const isOptionalString = (value: unknown): boolean => value === undefined || isString(value);
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const isDuration = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString);
+
+function isSourceLocation(value: unknown): value is SourceLocation {
+  return isRecord(value) && isString(value.file) && isCount(value.line) && isCount(value.column);
+}
+
+function isTestError(value: unknown): value is TestError {
+  return (
+    isRecord(value) &&
+    isString(value.message) &&
+    isOptionalString(value.stack) &&
+    isOptionalString(value.matcher) &&
+    isOptionalString(value.expected) &&
+    isOptionalString(value.actual)
+  );
+}
+
+function isOutputEntry(value: unknown): value is OutputEntry {
+  return isRecord(value) && isString(value.level) && isString(value.text);
+}
+
+export function isTestResult(value: unknown, depth: number = 0): value is TestResult {
+  if (depth > MAX_RESULT_DEPTH || !isRecord(value)) return false;
+  return (
+    isString(value.name) &&
+    TEST_STATUSES.includes(value.status) &&
+    isDuration(value.durationMs) &&
+    (value.error === undefined || isTestError(value.error)) &&
+    (value.failureReason === undefined || FAILURE_REASONS.includes(value.failureReason)) &&
+    (value.location === undefined || isSourceLocation(value.location)) &&
+    (value.output === undefined || (Array.isArray(value.output) && value.output.every(isOutputEntry))) &&
+    (value.children === undefined || (Array.isArray(value.children) && value.children.every((child) => isTestResult(child, depth + 1))))
+  );
+}
+
+export function isTestSuiteResult(value: unknown): value is TestSuiteResult {
+  return (
+    isRecord(value) &&
+    isString(value.name) &&
+    TEST_STATUSES.includes(value.status) &&
+    (value.testResult === undefined || isTestResult(value.testResult))
+  );
+}
+
+function isPlannedSuite(value: unknown): value is PlannedSuite {
+  return isRecord(value) && isString(value.name) && isCount(value.tests);
+}
+
+/**
+ * Whether `value` is a message of the agent, with every field of the right type. The agent runs test files, which are
+ * not trusted: the host acts only on messages that have the shape it expects, and ignores the rest.
+ */
+export function isAgentMessage(value: unknown): value is AgentMessage {
+  if (!isRecord(value)) return false;
+  const { type } = value;
+  if (!isAgentMessageType(type)) return false;
+  switch (type) {
+    case "agent-ready":
+    case "resume-request":
+    case "run-finished":
+      return true;
+    case "run-started":
+      return Array.isArray(value.suites) && value.suites.every(isPlannedSuite);
+    case "test-suite-started":
+      return isString(value.name);
+    case "step-started":
+      return (
+        isOptionalString(value.suite) &&
+        isStringArray(value.path) &&
+        STEP_KINDS.includes(value.step) &&
+        isDuration(value.timeoutMs) &&
+        (value.location === undefined || isSourceLocation(value.location))
+      );
+    case "test-finished":
+      return isString(value.suite) && isStringArray(value.path) && isTestResult(value.result);
+    case "test-suite-finished":
+      return isString(value.name) && isTestSuiteResult(value.result);
+  }
+}
+
+/** Whether `value`, what the agent's `runTests` RPC export returned, is a well-formed `RunSummary`. */
+export function isRunSummary(value: unknown): value is RunSummary {
+  return (
+    isRecord(value) &&
+    isCount(value.total) &&
+    isCount(value.passed) &&
+    isCount(value.failed) &&
+    isCount(value.skipped) &&
+    isDuration(value.durationMs) &&
+    Array.isArray(value.testSuitesResults) &&
+    value.testSuitesResults.every(isTestSuiteResult) &&
+    (value.incomplete === undefined || isCount(value.incomplete)) &&
+    (value.aborted === undefined ||
+      (isRecord(value.aborted) && (value.aborted.reason === "timeout" || value.aborted.reason === "crashed") && isString(value.aborted.message)))
+  );
 }
 
 /** Messages the host posts to the agent. */

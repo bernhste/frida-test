@@ -1,5 +1,6 @@
 import { logger } from "../logger.js";
 import { type TestResult, type TestStatus, type TestSuiteResult } from "../protocol.js";
+import { escapeControlChars as safe } from "../sanitize.js";
 import { formatErrorDiff } from "./diff.js";
 
 export const STATUS_SYMBOLS: Record<TestStatus, string> = {
@@ -26,16 +27,16 @@ function formatTestResult(node: TestResult, depth: number, lines: string[]): voi
   const indent = "  ".repeat(depth);
   const symbol = STATUS_SYMBOLS[node.status] || "?";
 
-  lines.push(`${indent}${symbol} ${node.name} (${node.durationMs}ms)`);
+  lines.push(`${indent}${symbol} ${safe(node.name)} (${node.durationMs}ms)`);
 
   if (node.error) {
     const errorIndent = "  ".repeat(depth + 1);
-    lines.push(`${errorIndent}Error: ${node.error.message}`);
+    lines.push(`${errorIndent}Error: ${safe(node.error.message)}`);
     const diff = formatErrorDiff(node.error);
     if (diff.length > 0) {
       lines.push(diff.map((line) => (line === "" ? "" : `${errorIndent}${line}`)).join("\n"));
     }
-    const frames = node.error.stack ? stackFrames(node.error.stack, node.error.message) : "";
+    const frames = node.error.stack ? safe(stackFrames(node.error.stack, node.error.message)) : "";
     if (frames) {
       lines.push(`${errorIndent}${frames.replace(/\n/g, `\n${errorIndent}`)}`);
     }
@@ -46,10 +47,13 @@ function formatTestResult(node: TestResult, depth: number, lines: string[]): voi
   }
 }
 
-/** A suite's header and its tree of results, each failed test followed by its error, diff and stack frames. */
+/**
+ * A suite's header and its tree of results, each failed test followed by its error, diff and stack frames. Text from the
+ * agent is escaped (see `escapeControlChars`).
+ */
 export function formatTestSuiteResult(suite: TestSuiteResult): string {
   const symbol = STATUS_SYMBOLS[suite.status] || "?";
-  const lines = [`${symbol} Test suite "${suite.name}" ${suite.status}:`];
+  const lines = [`${symbol} Test suite "${safe(suite.name)}" ${suite.status}:`];
   if (suite.testResult) formatTestResult(suite.testResult, 1, lines);
   return lines.join("\n");
 }

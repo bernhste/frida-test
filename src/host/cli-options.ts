@@ -13,6 +13,22 @@ function fail(message: string): never {
   throw new CliError(message);
 }
 
+/** The longest delay, in seconds, that `-t` and `-d` take: setTimeout() fires a longer one at once. */
+export const MAX_TIMER_SECONDS = Math.floor((2 ** 31 - 1) / 1000);
+
+/**
+ * `value` as an integer, if it is written as one in decimal (an optional sign, then digits), or also in hex (`0x...`)
+ * with `hex`, and is a safe integer; else undefined. Stricter than `Number()`, which also takes "", " ", "1e3" and
+ * "0b1".
+ */
+function parseInteger(value: string, { hex = false }: { hex?: boolean } = {}): number | undefined {
+  let n: number;
+  if (/^[+-]?\d+$/.test(value)) n = Number(value);
+  else if (hex && /^0x[0-9a-f]+$/i.test(value)) n = Number.parseInt(value.slice(2), 16);
+  else return undefined;
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
 export interface CliOptions {
   help: boolean;
   verbose: boolean;
@@ -56,8 +72,8 @@ export function parseTypedOption(option: string): [string, string | boolean | nu
     if (raw === "false" || raw === "0") return [name, false];
     fail(`Invalid option "${option}": a bool is true or false`);
   }
-  const n = Number(raw);
-  if (!Number.isInteger(n)) fail(`Invalid option "${option}": not an int`);
+  const n = parseInteger(raw);
+  if (n === undefined) fail(`Invalid option "${option}": not an int`);
   return [name, n];
 }
 
@@ -101,22 +117,22 @@ export function shellSplit(text: string): string[] {
 
 /** Seconds; 0 for no timeout. */
 function parseTimeout(value: string): number {
-  const n = Number(value);
-  if (value.trim() === "" || !Number.isFinite(n) || n < 0) fail("timeout must be a non-negative number of seconds");
+  const n = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
+  if (!(n >= 0 && n <= MAX_TIMER_SECONDS)) fail(`timeout must be a non-negative number of seconds, at most ${MAX_TIMER_SECONDS}`);
   return n;
 }
 
-function parseNonNegativeInt(value: unknown, name: string): number {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0) {
-    fail(`${name} must be a non-negative integer`);
+function parseNonNegativeInt(value: string, name: string, max: number = Number.MAX_SAFE_INTEGER): number {
+  const n = parseInteger(value);
+  if (n === undefined || n < 0 || n > max) {
+    fail(`${name} must be a non-negative integer${max < Number.MAX_SAFE_INTEGER ? `, at most ${max}` : ""}`);
   }
   return n;
 }
 
-function parseKeepaliveInterval(value: unknown): number {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < -1) {
+function parseKeepaliveInterval(value: string): number {
+  const n = parseInteger(value);
+  if (n === undefined || n < -1) {
     fail("keepalive-interval must be an integer >= -1");
   }
   return n;
@@ -268,7 +284,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
   } else if (values["attach-identifier"] !== undefined) {
     target = { identifier: values["attach-identifier"] };
   } else {
-    const parsedPid = parseNonNegativeInt(values["attach-pid"], "attach-pid");
+    const parsedPid = parseNonNegativeInt(values["attach-pid"]!, "attach-pid");
     if (parsedPid === 0) fail("Invalid pid: must be greater than 0");
     target = { pid: parsedPid };
   }
@@ -290,8 +306,8 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
   if (values["disable-thread-suspend-monitor"]) session.threadSuspendMonitor = false;
   if (values["linker-notifier-offset"].length > 0) {
     session.linkerNotifierOffsets = values["linker-notifier-offset"].map((offset) => {
-      const n = Number(offset);
-      if (offset.trim() === "" || !Number.isInteger(n)) fail(`Invalid --linker-notifier-offset "${offset}"`);
+      const n = parseInteger(offset, { hex: true });
+      if (n === undefined || n < 0) fail(`Invalid --linker-notifier-offset "${offset}": expected a non-negative integer, decimal or 0x hex`);
       return n;
     });
   }
@@ -308,7 +324,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
 
   const runtime = oneOf(values.runtime, "--runtime", ["qjs", "v8"] as const) as AgentRuntime | undefined;
 
-  const delay = parseNonNegativeInt(values.delay, "delay");
+  const delay = parseNonNegativeInt(values.delay, "delay", MAX_TIMER_SECONDS);
   const timeout = parseTimeout(values.timeout);
 
   const spawns = "file" in target;

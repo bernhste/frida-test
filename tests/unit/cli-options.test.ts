@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@jest/globals";
-import { CliError, parseCliOptions, parseEnvEntry, parseTypedOption, shellSplit } from "../../src/host/cli-options.js";
+import { CliError, MAX_TIMER_SECONDS, parseCliOptions, parseEnvEntry, parseTypedOption, shellSplit } from "../../src/host/cli-options.js";
 
 const parse = (line: string, env = {}) => parseCliOptions(line.split(" ").filter(Boolean), env);
 
@@ -108,6 +108,9 @@ describe("parseCliOptions", () => {
       expect(() => parse("-p 3 --realm x ./t")).toThrow(/Invalid --realm/);
       expect(() => parse("-p 3 --exceptor x ./t")).toThrow(/Invalid --exceptor/);
       expect(() => parse("-p 3 --linker-notifier-offset zz ./t")).toThrow(/Invalid --linker-notifier-offset/);
+      for (const offset of ["-1", "1e3", "0x", ""]) {
+        expect(() => parseCliOptions(["-p", "3", `--linker-notifier-offset=${offset}`, "./t"])).toThrow(/Invalid --linker-notifier-offset/);
+      }
     });
 
     it("parses --runtime, --pause and --kill-on-exit", () => {
@@ -126,6 +129,29 @@ describe("parseCliOptions", () => {
       expect(() => parse("--timeout=-1 -f x ./t")).toThrow(/timeout must be/);
       expect(() => parse("-t soon -f x ./t")).toThrow(/timeout must be/);
       expect(() => parse("-t inf -f x ./t")).toThrow(/timeout must be/);
+    });
+
+    it("rejects numbers that Number() would take but are not written as such", () => {
+      for (const value of ["0x10", "1e3", "0b1", " 1"]) {
+        expect(() => parseCliOptions(["-t", value, "-f", "x", "./t"])).toThrow(/timeout must be/);
+        expect(() => parseCliOptions(["-d", value, "-f", "x", "./t"])).toThrow(/delay must be/);
+        expect(() => parseCliOptions(["-p", value, "./t"])).toThrow(/attach-pid must be/);
+      }
+      expect(() => parseCliOptions(["-t", "", "-f", "x", "./t"])).toThrow(/timeout must be/);
+      expect(() => parseCliOptions(["-d", "", "-f", "x", "./t"])).toThrow(/delay must be/);
+      expect(() => parseCliOptions(["-p", "", "./t"])).toThrow(/attach-pid must be/);
+      expect(() => parseCliOptions(["-p", "99999999999999999999", "./t"])).toThrow(/attach-pid must be/);
+      expect(() => parseCliOptions(["-H", "h", "--keepalive-interval", "", "-p", "1", "./t"])).toThrow(/keepalive-interval must be/);
+      expect(() => parseCliOptions(["-H", "h", "--keepalive-interval", "1.5", "-p", "1", "./t"])).toThrow(/keepalive-interval must be/);
+    });
+
+    it("limits -t and -d to what a timer can wait", () => {
+      expect(parse(`-t ${MAX_TIMER_SECONDS} -d ${MAX_TIMER_SECONDS} -f x ./t`)).toMatchObject({
+        timeout: MAX_TIMER_SECONDS,
+        delay: MAX_TIMER_SECONDS,
+      });
+      expect(() => parse(`-t ${MAX_TIMER_SECONDS + 1} -f x ./t`)).toThrow(/timeout must be .* at most 2147483/);
+      expect(() => parse(`-d ${MAX_TIMER_SECONDS + 1} -f x ./t`)).toThrow(/delay must be .* at most 2147483/);
     });
 
     it("parses -g/--test-name-pattern and rejects an invalid regular expression", () => {
@@ -162,6 +188,10 @@ describe("frida's option formats", () => {
     expect(parseTypedOption("on=(bool)false")).toEqual(["on", false]);
     expect(() => parseTypedOption("uid=42")).toThrow(/expected name=\(type\)value/);
     expect(() => parseTypedOption("uid=(int)x")).toThrow(/not an int/);
+    expect(parseTypedOption("n=(int)-7")).toEqual(["n", -7]);
+    for (const raw of ["0x10", "1e3", "1.0", " 1", "9007199254740993"]) {
+      expect(() => parseTypedOption(`uid=(int)${raw}`)).toThrow(/not an int/);
+    }
   });
 
   it("parses env entries", () => {
