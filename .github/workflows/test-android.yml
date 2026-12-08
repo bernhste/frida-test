@@ -6,6 +6,22 @@ name: Test Android
 on:
   workflow_call:
   push:
+    # only changes to what the tests or the package use boot the emulator (publish.yml calls this workflow regardless)
+    paths:
+      - src/**
+      - bin/**
+      - tests/**
+      - "!tests/target-apps/ios/**"
+      - package.json
+      - package-lock.json
+      - tsconfig*.json
+      - jest.config.js
+      - .github/workflows/test-android.yml
+      - .github/workflows/build.yml
+      - .github/actions/setup-node/**
+      - .github/actions/setup-android-emulator/**
+      - .github/scripts/android/**
+  workflow_dispatch:
 
 permissions:
   contents: read
