@@ -63,7 +63,7 @@ jobs:
       # enableCrossOsArchive: the app is cached on macOS
       - name: Look up cached app
         id: lookup
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: tests/target-apps/ios/dist
           key: ${{ steps.key.outputs.key }}
@@ -91,7 +91,7 @@ jobs:
         run: make build
 
       - name: Cache the target app
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: tests/target-apps/ios/dist
           key: ${{ needs.look-up-target-app-ios.outputs.key }}
@@ -137,7 +137,7 @@ jobs:
           cache-key: ${{ needs.build-frida-ios-simulator.outputs.cache-key }}
 
       - name: Restore the target app
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: tests/target-apps/ios/dist
           key: ${{ needs.look-up-target-app-ios.outputs.key }}

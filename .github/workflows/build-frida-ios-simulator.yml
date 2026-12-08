@@ -63,7 +63,7 @@ jobs:
 
       - name: Look up cached build
         id: lookup
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: frida-ios-simulator
           key: ${{ steps.key.outputs.key }}
@@ -179,7 +179,7 @@ jobs:
           kill "$pid"
 
       - name: Cache the build
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: frida-ios-simulator
           key: ${{ needs.look-up-frida-ios-simulator.outputs.key }}
