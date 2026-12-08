@@ -15,8 +15,6 @@ on:
       - package-lock.json
       - tsconfig*.json
       - .github/workflows/test-ios.yml
-      - .github/workflows/build-frida-ios-simulator.yml
-      - .github/actions/use-frida-ios-simulator/**
       - .github/scripts/ios/**
   pull_request:
     paths: *paths
@@ -35,16 +33,11 @@ env:
   FRIDA_TEST_APP: org.frida-test.target
 
 jobs:
-  # temporary, see the header of build-frida-ios-simulator.yml
-  build-frida-ios-simulator:
-    # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    uses: ./.github/workflows/build-frida-ios-simulator.yml
-
   # The target app is built into the cache; macOS runners are scarce, so a Linux job looks it up first and the build only
   # runs when tests/target-apps/ios/ or this workflow changed.
   look-up-target-app-ios:
     name: Look up cached iOS target app
+    # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     outputs:
@@ -101,13 +94,11 @@ jobs:
     name: iOS Simulator (qjs)
     runs-on: macos-15
     needs:
-      - build-frida-ios-simulator
       - look-up-target-app-ios
       - build-target-app-ios
     # build-target-app-ios is skipped on a cache hit
     if: >-
-      !cancelled() && needs.build-frida-ios-simulator.result == 'success' &&
-      needs.look-up-target-app-ios.result == 'success' &&
+      !cancelled() && needs.look-up-target-app-ios.result == 'success' &&
       contains(fromJSON('["success", "skipped"]'), needs.build-target-app-ios.result)
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -129,13 +120,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # temporary: Frida with the fix for attaching to the simulator's apps, frida-test as root, see
-      # build-frida-ios-simulator.yml
-      - name: Use Frida for the iOS Simulator
-        uses: ./.github/actions/use-frida-ios-simulator
-        with:
-          cache-key: ${{ needs.build-frida-ios-simulator.outputs.cache-key }}
-
       - name: Restore the target app
         uses: actions/cache/restore@v6
         with:
@@ -152,7 +136,8 @@ jobs:
         working-directory: tests/target-apps/ios
         run: make install
 
-      # attaching to the simulator's app needs the developer tools' debugging rights of the _developer group
+      # attaching to the simulator's app needs the developer tools' debugging rights of the _developer group (Frida
+      # >= 17.31.1: earlier releases since 17.15.0 crash the simulator's apps as they attach)
       - name: Allow debugging
         run: |
           sudo DevToolsSecurity -enable

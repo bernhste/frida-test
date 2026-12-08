@@ -139,8 +139,22 @@ export const afterAll = (fn: HookFn): void => {
   currentFrame().hooks.afterAll.push(fn);
 };
 
-/** `value` if it is a string, else undefined: the host rejects a result whose error fields are not strings. */
-const stringOrUndefined = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+/**
+ * `value` if it is a string, else undefined: the host rejects a result whose error fields are not strings. A `String`
+ * object counts, as its primitive value: GumJS's V8 runtime gives errors a `stack` that is one.
+ */
+function stringOrUndefined(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (value instanceof String) {
+    try {
+      // Not String(value): a test could have given the object a toString that throws or returns something else.
+      return String.prototype.valueOf.call(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 function serializeError(err: unknown): TestError {
   if (err instanceof AssertionError && err.expected !== undefined && err.actual !== undefined) {
