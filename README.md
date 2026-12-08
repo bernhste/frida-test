@@ -2,6 +2,7 @@
 
 [![Test Android](https://github.com/bernhste/frida-test/actions/workflows/test-android.yml/badge.svg)](https://github.com/bernhste/frida-test/actions/workflows/test-android.yml)
 [![Test iOS Simulator](https://github.com/bernhste/frida-test/actions/workflows/test-ios.yml/badge.svg)](https://github.com/bernhste/frida-test/actions/workflows/test-ios.yml)
+[![npm version](https://img.shields.io/npm/v/frida-test.svg)](https://www.npmjs.com/package/frida-test)
 
 A small, Jest-like test framework for Frida agents. Your tests run **inside the target process** on the actual device, so they can use `Process`, `Module`, `Interceptor`, `Java`, `ObjC` and the rest of Frida's API. It was originally developed to test the Frida agent code used in [frooky](https://github.com/cpholguera/frooky).
 
