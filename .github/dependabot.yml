@@ -1,21 +1,19 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+# Version updates of the npm dependencies and of the actions the workflows use. A cooldown leaves a new version a week
+# to be found out before Dependabot proposes it: compromised releases are usually unpublished within days. Security
+# updates are not delayed by it.
 
 version: 2
 updates:
-  - package-ecosystem: "npm"        # JavaScript/Node.js (package.json)
+  - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
 
-  - package-ecosystem: "docker"     # Dockerfile
+  - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-
-  - package-ecosystem: "github-actions"  # .github/workflows/*.yml
-    directory: "/"
-    schedule:
-      interval: "weekly"
+    cooldown:
+      default-days: 7

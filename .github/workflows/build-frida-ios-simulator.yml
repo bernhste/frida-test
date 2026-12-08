@@ -47,6 +47,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Compute cache key
         id: key
@@ -83,6 +85,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # frida-node's build finds Node.js on the PATH: the version the tests run with
       - name: Set up Node.js

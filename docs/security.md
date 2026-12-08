@@ -29,6 +29,15 @@ When the target runs on another device, a test file must not be able to reach th
 
 Test results, counts and therefore the exit code come from the agent. A malicious test file can report every test as passed. A green run proves nothing about test files you have not reviewed.
 
+## Running Test Files From Pull Requests in CI
+
+A pull request that changes test files changes the code CI runs. On GitHub Actions:
+
+- Run them on `pull_request`, never on `pull_request_target`, which runs with the base repository's secrets and a token that can write.
+- Give the workflow `permissions: contents: read` and no secrets, and check out with `persist-credentials: false`.
+- Run them against an emulator or simulator of the runner, not a device on your network or the runner itself (`-D local`), unless the runner is disposable (as GitHub's hosted runners are).
+- Don't let such a run write a cache that a run of your default branch or a release restores.
+
 ## Remote Devices
 
 `--token` without `--certificate` sends the token in the clear; `frida-test` warns when you do. Prefer `--certificate` for frida-servers on other machines. Pass the token in `FRIDA_TOKEN` rather than `--token`, which other users can see in the process list and which ends up in your shell history.

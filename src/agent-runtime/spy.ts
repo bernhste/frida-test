@@ -25,6 +25,18 @@ export function spyOn<T extends object, K extends keyof T>(target: T, key: K): M
     }
   };
 
-  target[key] = mock as unknown as T[K];
+  // Assigned, as Frida's bridge objects (Proxies) expect; defined instead where that did not put the mock in place: a
+  // read-only property (also an inherited one) or an accessor, whose setter may ignore it or store it elsewhere.
+  try {
+    target[key] = mock as unknown as T[K];
+  } catch {
+    // read-only: defined below
+  }
+  if (target[key] !== (mock as unknown)) {
+    if (descriptor !== undefined && !descriptor.configurable) {
+      throw new Error(`Cannot spy on ${String(key)}: it is a non-configurable property`);
+    }
+    Object.defineProperty(target, key, { value: mock, writable: true, configurable: true, enumerable: descriptor?.enumerable ?? true });
+  }
   return mock;
 }

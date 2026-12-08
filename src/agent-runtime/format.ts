@@ -5,6 +5,11 @@
 const MAX_DEPTH = 8;
 const MAX_ITEMS = 100;
 const MAX_BYTES = 64;
+/**
+ * How many values one formatValue() call formats in all. MAX_DEPTH and MAX_ITEMS bound one path and one level, but not
+ * the whole: an object whose properties share one big object would otherwise be formatted MAX_ITEMS ^ MAX_DEPTH times.
+ */
+const MAX_VALUES = 5000;
 const INDENT = "  ";
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
@@ -16,11 +21,27 @@ export interface FormatOptions {
   omitUndefinedProperties?: boolean;
 }
 
-export function formatValue(value: unknown, options: FormatOptions = {}): string {
-  return format(value, "", [], 0, options);
+interface Context {
+  options: FormatOptions;
+  /** Values left to format; see MAX_VALUES. */
+  budget: number;
 }
 
-function format(value: unknown, indent: string, seen: object[], depth: number, options: FormatOptions): string {
+/**
+ * `value` for an assertion message. Never throws: a getter or a Proxy trap that throws is shown as such, in place of
+ * the value it should have given.
+ */
+export function formatValue(value: unknown, options: FormatOptions = {}): string {
+  try {
+    return format(value, "", [], 0, { options, budget: MAX_VALUES });
+  } catch (error) {
+    return `[Unformattable: ${describeThrown(error)}]`;
+  }
+}
+
+function format(value: unknown, indent: string, seen: object[], depth: number, context: Context): string {
+  if (context.budget <= 0) return "…";
+  context.budget--;
   switch (typeof value) {
     case "undefined":
       return "undefined";
@@ -35,7 +56,7 @@ function format(value: unknown, indent: string, seen: object[], depth: number, o
     case "symbol":
       return value.toString();
     case "function":
-      return isMockLike(value) ? "[Mock]" : `[Function${value.name ? ` ${value.name}` : ""}]`;
+      return isMockLike(value) ? "[Mock]" : `[Function${typeof safely(() => value.name) === "string" && value.name ? ` ${value.name}` : ""}]`;
   }
   if (value === null) return "null";
 
@@ -43,41 +64,84 @@ function format(value: unknown, indent: string, seen: object[], depth: number, o
   const frida = formatFridaValue(obj);
   if (frida !== undefined) return frida;
   const fridaFields = fridaRecord(obj);
-  if (fridaFields !== undefined) return `${fridaFields.type} ${format(fridaFields.fields, indent, seen, depth, options)}`;
+  if (fridaFields !== undefined) return `${fridaFields.type} ${format(fridaFields.fields, indent, seen, depth, context)}`;
   if (obj instanceof Date) return Number.isNaN(obj.getTime()) ? "Date(Invalid)" : `Date(${obj.toISOString()})`;
   if (obj instanceof RegExp) return obj.toString();
-  if (obj instanceof Error) return `[${obj.name}: ${obj.message}]`;
+  if (obj instanceof Error) return `[${read(() => obj.name)}: ${read(() => obj.message)}]`;
   if (obj instanceof ArrayBuffer) return `ArrayBuffer ${formatBytes(new Uint8Array(obj))}`;
   if (obj instanceof DataView) return `DataView ${formatBytes(new Uint8Array(obj.buffer, obj.byteOffset, obj.byteLength))}`;
   if (ArrayBuffer.isView(obj)) {
-    return `${obj.constructor.name} [${Array.from(obj as unknown as ArrayLike<number | bigint>, (n) => (typeof n === "bigint" ? `${n}n` : String(n))).join(", ")}]`;
+    const items = obj as unknown as ArrayLike<number | bigint>;
+    const shown = Array.from({ length: Math.min(items.length, MAX_ITEMS) }, (_, i) =>
+      typeof items[i] === "bigint" ? `${items[i]}n` : String(items[i]),
+    );
+    return `${constructorName(obj) ?? "TypedArray"} [${limit(shown, items.length).join(", ")}]`;
   }
 
   if (seen.includes(obj)) return "[Circular]";
   if (depth >= MAX_DEPTH) return Array.isArray(obj) ? "[Array]" : `[${constructorName(obj) ?? "Object"}]`;
   const nextSeen = [...seen, obj];
   const inner = indent + INDENT;
-  const nested = (v: unknown): string => format(v, inner, nextSeen, depth + 1, options);
+  const nested = (v: unknown): string => format(v, inner, nextSeen, depth + 1, context);
+  /** The item that `get` reads, formatted, or what it threw. */
+  const nestedRead = (get: () => unknown): string => {
+    let item: unknown;
+    try {
+      item = get();
+    } catch (error) {
+      return `[Threw: ${describeThrown(error)}]`;
+    }
+    return nested(item);
+  };
 
   if (Array.isArray(obj)) {
-    return block("[", "]", "", limit(obj.map(nested), obj.length), indent);
+    // Only the items shown are read: a long array costs no more than a short one.
+    return block("[", "]", "", limit(obj.slice(0, MAX_ITEMS).map(nested), obj.length), indent);
   }
   if (obj instanceof Map) {
-    const entries = [...obj].slice(0, MAX_ITEMS).map(([k, v]) => `${nested(k)} => ${nested(v)}`);
+    const entries = firstItems(obj).map(([k, v]) => `${nested(k)} => ${nested(v)}`);
     return block("Map {", "}", "Map {}", limit(entries, obj.size), indent);
   }
   if (obj instanceof Set) {
-    return block("Set {", "}", "Set {}", limit([...obj].slice(0, MAX_ITEMS).map(nested), obj.size), indent);
+    return block("Set {", "}", "Set {}", limit(firstItems(obj).map(nested), obj.size), indent);
   }
 
   const name = constructorName(obj);
   const prefix = name === undefined || name === "Object" ? "" : `${name} `;
   const record = obj as Record<string, unknown>;
   const keys = Object.keys(obj)
-    .filter((key) => !options.omitUndefinedProperties || record[key] !== undefined)
+    .filter((key) => !context.options.omitUndefinedProperties || safely(() => record[key]) !== undefined)
     .sort();
-  const entries = keys.slice(0, MAX_ITEMS).map((key) => `${IDENTIFIER.test(key) ? key : JSON.stringify(key)}: ${nested(record[key])}`);
+  const entries = keys.slice(0, MAX_ITEMS).map((key) => `${IDENTIFIER.test(key) ? key : JSON.stringify(key)}: ${nestedRead(() => record[key])}`);
   return block(`${prefix}{`, "}", `${prefix}{}`, limit(entries, keys.length), indent);
+}
+
+/** The first MAX_ITEMS items of `iterable`, without reading the rest. */
+function firstItems<T>(iterable: Iterable<T>): T[] {
+  const items: T[] = [];
+  for (const item of iterable) {
+    if (items.length === MAX_ITEMS) break;
+    items.push(item);
+  }
+  return items;
+}
+
+/** What `get` returns as a string, or what it threw. */
+function read(get: () => unknown): string {
+  try {
+    return String(get());
+  } catch (error) {
+    return `[Threw: ${describeThrown(error)}]`;
+  }
+}
+
+/** A thrown value, as a string, also when reading its message throws in turn. */
+function describeThrown(error: unknown): string {
+  return (
+    safely(() => (error instanceof Error ? `${error.name}: ${error.message}` : String(error))) ??
+    safely(() => Object.prototype.toString.call(error)) ??
+    "an unreadable value"
+  );
 }
 
 function block(open: string, close: string, empty: string, items: string[], indent: string): string {
@@ -98,14 +162,12 @@ function formatBytes(bytes: Uint8Array): string {
 }
 
 function constructorName(obj: object): string | undefined {
-  const proto = Object.getPrototypeOf(obj) as { constructor?: { name?: unknown } } | null;
-  if (proto === null) return undefined;
-  const name = proto.constructor?.name;
+  const name = safely(() => (Object.getPrototypeOf(obj) as { constructor?: { name?: unknown } } | null)?.constructor?.name);
   return typeof name === "string" && name !== "" ? name : undefined;
 }
 
 function isMockLike(value: object): boolean {
-  return "mock" in value && typeof (value as { mock?: unknown }).mock === "object";
+  return safely(() => "mock" in value && typeof (value as { mock?: unknown }).mock === "object") === true;
 }
 
 const FRIDA_VALUE_TYPES = ["NativePointer", "Int64", "UInt64"] as const;
