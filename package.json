@@ -52,13 +52,13 @@
     "test:unit": "jest",
     "test:integration:android": "npm run test:integration:suites:android && npm run test:integration:cli:android",
     "test:integration:suites:android": "npm run build && npx frida-test -U -f 'com.android.settings' ./tests/integration/suites/",
-    "test:integration:suites:ios:simulator": "npm run build && frida-test -D local --disable-exit-monitor -p $(xcrun simctl launch --terminate-running-process booted ${FRIDA_TEST_APP:-org.frida-test.target} | cut -d' ' -f2) ./tests/integration/suites/",
+    "test:integration:suites:ios:simulator": "npm run build && npx frida-test -D local -p $(xcrun simctl launch --terminate-running-process booted ${FRIDA_TEST_APP:-org.frida-test.target} | cut -d' ' -f2) ./tests/integration/suites/",
     "test:integration:cli:android": "npm run build && node ./tests/integration/cli/load-error.mjs -U -f com.android.settings && node ./tests/integration/cli/aborted-run.mjs -U -f com.android.settings && node ./tests/integration/cli/reporting.mjs -U -f com.android.settings",
     "prepublishOnly": "npm run clean && npm run build && npm run test:unit && npm run test:integration:android"
   },
   "dependencies": {
     "chalk": "^6.0.1",
-    "frida": "^17.31.0",
+    "frida": "^17.31.1",
     "frida-compile": "^19.1.0"
   },
   "devDependencies": {
@@ -79,6 +79,6 @@
   "allowScripts": {
     "@parcel/watcher": false,
     "@swc/core": false,
-    "frida@17.31.0": true
+    "frida@17.31.1": true
   }
 }
