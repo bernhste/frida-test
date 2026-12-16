@@ -1,11 +1,12 @@
 name: Test iOS Simulator
 
-# frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator, on QuickJS. Suites that need
-# Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
-# Simulator's apps can't be, so they run on Android only (test-android.yml).
+# frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator, on QuickJS and V8. Suites that
+# need Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
+# Simulator's apps can't be, so they run on Android only (test-android.yml). Also a gate of publish.yml.
 on:
+  workflow_call:
   push:
-    # only changes to what the tests use boot the simulator
+    # only changes to what the tests use boot the simulator (publish.yml calls this workflow regardless)
     paths: &paths
       - src/**
       - bin/**
@@ -91,7 +92,7 @@ jobs:
           enableCrossOsArchive: true
 
   test:
-    name: iOS Simulator (qjs)
+    name: iOS Simulator (${{ matrix.runtime }})
     runs-on: avrea-macos-26-8-vcpu
     needs:
       - look-up-target-app-ios
@@ -103,6 +104,11 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 30
+    strategy:
+      # one runtime failing should not cancel the other, their results are what tells the two apart
+      fail-fast: false
+      matrix:
+        runtime: [qjs, v8]
 
     steps:
       - name: Checkout repository
@@ -148,14 +154,14 @@ jobs:
         timeout-minutes: 15
         run: |
           set -o pipefail
-          npm run test:integration:suites:ios:simulator -- -o test-results.json 2>&1 | tee test-output-ios.log
+          npm run test:integration:suites:ios:simulator -- --runtime "${{ matrix.runtime }}" -o test-results.json 2>&1 | tee test-output-ios.log
 
       - name: Summarize test results
         if: always()
         run: |
           [ -f test-output-ios.log ] || exit 0
           {
-            echo "### iOS Simulator (qjs)"
+            echo "### iOS Simulator (${{ matrix.runtime }})"
             echo '```'
             cat test-output-ios.log
             echo '```'
@@ -171,7 +177,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-ios-simulator
+          name: test-results-ios-simulator-${{ matrix.runtime }}
           path: |
             test-results.json
             test-output-ios.log

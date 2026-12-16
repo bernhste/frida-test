@@ -1,7 +1,7 @@
 name: Test Android
 
-# Unit tests, the npm package, and the agent suites and CLI checks on an Android emulator, on QuickJS and V8. Also the
-# gate of publish.yml, which publishes the package built here. The iOS Simulator runs in test-ios.yml.
+# Unit tests, the npm package, and the agent suites and CLI checks on an Android emulator, on QuickJS and V8. Also a
+# gate of publish.yml, which publishes the package built here. The iOS Simulator runs in test-ios.yml, the other gate.
 
 on:
   workflow_call:

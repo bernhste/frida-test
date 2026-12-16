@@ -8,12 +8,17 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  test-android:
     uses: ./.github/workflows/test-android.yml
+
+  test-ios:
+    uses: ./.github/workflows/test-ios.yml
 
   publish:
     runs-on: ubuntu-24.04
-    needs: test
+    needs:
+      - test-android
+      - test-ios
     # Add protection rules (required reviewers, tags only) to this environment in the repository settings, and name it in
     # npm's trusted publisher settings, so only a reviewed run can publish.
     environment: npm
@@ -35,7 +40,7 @@ jobs:
 
       # Not the setup-node action of this repository: this job holds the rights to publish, so it installs no dependencies
       # (whose install scripts would run with them) and restores no npm cache. It only needs npm, to publish the package
-      # that the test workflow built and tested.
+      # that test-android.yml built and tested.
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
