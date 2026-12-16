@@ -25,7 +25,7 @@ describe("formatValue with values that fight back", () => {
   it("never throws, also for a revoked Proxy or one whose traps throw", () => {
     const { proxy, revoke } = Proxy.revocable({}, {});
     revoke();
-    expect(formatValue(proxy)).toMatch(/^\[Unformattable: TypeError: /);
+    expect(formatValue(proxy)).toMatch(/^Object <cannot be formatted: .+>$/);
     const hostile = new Proxy(
       {},
       {
@@ -34,7 +34,17 @@ describe("formatValue with values that fight back", () => {
         },
       },
     );
-    expect(formatValue(hostile)).toBe("[Unformattable: Error: trap]");
+    expect(formatValue(hostile)).toBe("Object <cannot be formatted: trap>");
+  });
+
+  it("marks only the value that cannot be formatted and formats the rest", () => {
+    const duplicateKeys = new Proxy(new (class Url {})(), {
+      ownKeys: () => ["a", "a"],
+      getOwnPropertyDescriptor: () => ({ value: 1, enumerable: true, configurable: true }),
+    });
+    expect(formatValue({ ok: 1, url: duplicateKeys, list: [duplicateKeys] })).toMatch(
+      /^\{\n {2}list: \[\n {4}Url <cannot be formatted: .+>,\n {2}\],\n {2}ok: 1,\n {2}url: Url <cannot be formatted: .+>,\n\}$/,
+    );
   });
 
   it("formats an object shared by many properties at most MAX_VALUES times in all", () => {

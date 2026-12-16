@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@jest/globals";
-import { createMatcher } from "../../src/agent-runtime/matchers.js";
+import { AssertionError, createMatcher } from "../../src/agent-runtime/matchers.js";
 
 const messageOf = (assertion: () => void): string => {
   try {
@@ -60,5 +60,79 @@ describe("matcher messages", () => {
     expect(messageOf(() => createMatcher<unknown>("a").toBeNull())).toBe("Expected a to be null");
     expect(messageOf(() => createMatcher("abc").toHaveLength(2))).toBe('Expected "abc" to have length 2 but got 3');
     expect(messageOf(() => createMatcher(["a"]).toContain("b"))).toBe('Expected [\n  "a",\n] to contain "b"');
+  });
+});
+
+const errorOf = (assertion: () => void): unknown => {
+  try {
+    assertion();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the assertion to fail");
+};
+
+const duplicateKeys = (): object =>
+  new Proxy(
+    {},
+    {
+      ownKeys: () => ["a", "a"],
+      getOwnPropertyDescriptor: () => ({ value: 1, enumerable: true, configurable: true }),
+    },
+  );
+
+const revoked = (): object => {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  return proxy;
+};
+
+const throwingGetter = (): object => ({
+  get bad(): never {
+    throw new Error("getter");
+  },
+});
+
+describe("matchers on values that cannot be formatted", () => {
+  it("pass without formatting them", () => {
+    for (const value of [duplicateKeys(), revoked(), throwingGetter()]) {
+      createMatcher(value, true).toBeNull();
+      createMatcher(value).toBeTruthy();
+      createMatcher(value).toBeDefined();
+      createMatcher(value).toBe(value);
+      createMatcher(value, true).toBe({});
+    }
+  });
+
+  it("fail with an AssertionError that names the matcher, not with the value's own error", () => {
+    for (const make of [revoked, throwingGetter, duplicateKeys]) {
+      const value = make();
+      const toBeNull = errorOf(() => createMatcher(value).toBeNull());
+      expect(toBeNull).toBeInstanceOf(AssertionError);
+      expect((toBeNull as Error).message).toMatch(/ to be null$/);
+      const toEqual = errorOf(() => createMatcher<object>(value).toEqual({}));
+      expect(toEqual).toBeInstanceOf(AssertionError);
+      expect((toEqual as Error).message).toMatch(/toEqual|to equal/);
+    }
+  });
+
+  it("send a diff that marks the value instead of failing", () => {
+    const error = errorOf(() => createMatcher<object>(duplicateKeys()).toBe({})) as AssertionError;
+    expect(error).toBeInstanceOf(AssertionError);
+    expect(error.actual).toMatch(/^Object <cannot be formatted: .+>$/);
+    expect(error.expected).toBe("{}");
+  });
+
+  it("build no message for a passing assertion", () => {
+    let reads = 0;
+    const counted = new Proxy({}, { ownKeys: () => (reads++, []) });
+    createMatcher(counted, true).toBeNull();
+    createMatcher(counted).toBe(counted);
+    createMatcher(counted).toEqual(counted);
+    createMatcher(counted).toBeInstanceOf(Object);
+    createMatcher<unknown>(() => {
+      throw counted;
+    }).toThrow(Object as unknown as ErrorConstructor);
+    expect(reads).toBe(0);
   });
 });

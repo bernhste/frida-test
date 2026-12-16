@@ -45,6 +45,14 @@ function format(value: unknown, indent: string, seen: object[], depth: number, c
   if (value === null) return "null";
 
   const obj = value as object;
+  try {
+    return formatObject(obj, indent, seen, depth, context);
+  } catch (error) {
+    return `${constructorName(obj) ?? "Object"} <cannot be formatted: ${thrownMessage(error)}>`;
+  }
+}
+
+function formatObject(obj: object, indent: string, seen: object[], depth: number, context: Context): string {
   const frida = formatFridaValue(obj);
   if (frida !== undefined) return frida;
   const fridaFields = fridaRecord(obj);
@@ -115,7 +123,11 @@ function read(get: () => unknown): string {
   }
 }
 
-function describeThrown(error: unknown): string {
+function thrownMessage(error: unknown): string {
+  return safely(() => (error instanceof Error ? error.message : String(error))) ?? describeThrown(error);
+}
+
+export function describeThrown(error: unknown): string {
   return (
     safely(() => (error instanceof Error ? `${error.name}: ${error.message}` : String(error))) ??
     safely(() => Object.prototype.toString.call(error)) ??
