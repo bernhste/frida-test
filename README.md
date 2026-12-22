@@ -61,7 +61,7 @@ frida-test -U -N org.owasp.mastestapp.MASTestApp-iOS ./tests
 frida-test -U -f org.owasp.mastestapp --watch -o report.json ./tests
 ```
 
-Run `frida-test --help` for all options. The command exits with `0` when every test passed, and with `1` when a test failed or the run itself failed, so a CI job only needs to check for a non-zero exit code.
+Run `frida-test --help` for all options. For a large suite, `--reporter failures` (or `FRIDA_TEST_REPORTER=failures`) prints only what failed and the summary (see [Reporters](./docs/reports.md#reporters)). The command exits with `0` when every test passed, and with `1` when a test failed or the run itself failed, so a CI job only needs to check for a non-zero exit code.
 
 ## Documentation
 
@@ -71,7 +71,7 @@ Run `frida-test --help` for all options. The command exits with `0` when every t
 | [Matchers](./docs/matchers.md)           | All matchers, the `.not`/`.resolves`/`.rejects` modifiers, how Frida values and Java/ObjC objects are compared, failure diffs                                   |
 | [Mocking](./docs/mocking.md)             | Mock functions and spies, resuming a paused target with `fridaTest.resume()`                                                                                    |
 | [Running Tests](./docs/cli.md)           | All `frida-test` options and environment variables, watch mode, isolating test files, choosing the JS runtime, agent bundling, exit codes, `frida-test-compile` |
-| [Reports](./docs/reports.md)             | The JSON report (`-o`) and streaming NDJSON results (`--reporter ndjson`)                                                                                       |
+| [Reports](./docs/reports.md)             | The reporters (`--reporter pretty\|failures\|ndjson`, `FRIDA_TEST_REPORTER`), the JSON report (`-o`) and streaming NDJSON results                               |
 | [Security](./docs/security.md)           | What a test file can do, what `frida-test` protects against, and running test files you did not write                                                           |
 
 > [!TIP]

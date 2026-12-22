@@ -37,6 +37,8 @@ export interface TestRunnerOptions {
   watchdogGraceMs?: number;
   testNamePattern?: string;
   onEvent?: (event: RunEvent) => void;
+  printSuite?: (suite: TestSuiteResult) => void;
+  printOutput?: boolean;
   projectRoot?: string;
 }
 
@@ -118,7 +120,7 @@ export class TestRunner {
     script.logHandler = (level: LogLevel, text: string): void => {
       const safeText = escapeControlChars(text);
       this.onLog(level, safeText);
-      printLog(level, safeText);
+      if (this.options.printOutput !== false) printLog(level, safeText);
     };
     script.destroyed.connect(() => {
       this.fatalError ??= new Error("Script was destroyed unexpectedly");
@@ -429,7 +431,7 @@ export class TestRunner {
         this.emit({ type: "test", suite: suite.name, path, result });
       }
     }
-    printTestSuiteResult(suite);
+    (this.options.printSuite ?? printTestSuiteResult)(suite);
     this.results.push(suite);
     this.emit({ type: "suite", result: suite });
   }

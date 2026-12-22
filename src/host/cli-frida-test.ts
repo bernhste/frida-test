@@ -12,6 +12,7 @@ import { logger } from "./logger.js";
 import type { RunSummary } from "./protocol.js";
 import { printTestSuiteResult } from "./reporter/console.js";
 import { writeRunSummaryJson } from "./reporter/json.js";
+import { printSuiteFailures } from "./reporter/failures.js";
 import { NdjsonReporter } from "./reporter/ndjson.js";
 import { printSummary } from "./reporter/summary.js";
 import { failedFileSummary, mergeRunSummaries } from "./run-summary.js";
@@ -25,6 +26,9 @@ const usage = `
 
   Device, target and session options work as in frida's CLI (frida-tools), including the environment variables
   FRIDA_DEVICE, FRIDA_HOST, FRIDA_CERTIFICATE, FRIDA_ORIGIN, FRIDA_TOKEN and FRIDA_DEVICE_OPTIONS.
+  FRIDA_TEST_REPORTER sets the reporter when --reporter isn't given.
+  FRIDA_TEST_WATCHDOG_GRACE_MS sets how long past a step's timeout the agent may stay silent before it counts as
+  blocked (default: 5000).
 
   Device options (default: the local device):
     -D, --device <id>               Connect to device with the given ID
@@ -61,8 +65,10 @@ const usage = `
     -o, --out <path>                Path of the output file for JSON reporter (default: disabled)
     -g, --test-name-pattern <regex> Run only tests whose full name (describe names and test name, joined by spaces)
                                     matches REGEX, case-insensitively; the others are reported as skipped
-    --reporter <pretty|ndjson>      "ndjson" streams one JSON record per line to stdout, and prints for people to
-                                    stderr (default: pretty)
+    --reporter <pretty|ndjson|failures>
+                                    "failures" prints only what failed and the summary; "ndjson" streams one JSON
+                                    record per line to stdout, and prints for people to stderr (default: pretty, or
+                                    $FRIDA_TEST_REPORTER)
     -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables)
     -d, --delay <s>                 Start running the test suites after this many seconds (default: 0)
     --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
@@ -79,6 +85,7 @@ const usage = `
 
 let mustExitExplicitly = false;
 let ndjson: NdjsonReporter | undefined;
+let failuresOnly = false;
 const reportedErrors = new WeakSet<object>();
 
 function reportError(error: unknown): void {
@@ -120,7 +127,7 @@ async function runAndReport(run: () => Promise<RunSummary>, timeout: number, out
     await writeRunSummaryJson(summary, outPath);
   }
 
-  printSummary(summary);
+  printSummary(summary, { failuresOnly });
   ndjson?.runEnd(summary);
 
   process.exitCode = exitCodeFor(summary);
@@ -159,6 +166,11 @@ async function main(): Promise<void> {
       if (spawn.stdio === undefined) spawn = { ...spawn, stdio: "pipe" };
       else if (spawn.stdio === "inherit") logger.warn("--stdio inherit: what the spawned program writes to stdout is mixed into the ndjson records");
     }
+  }
+  if (options.reporter === "failures") {
+    failuresOnly = true;
+    runnerOptions.printSuite = printSuiteFailures;
+    runnerOptions.printOutput = false;
   }
   const bundleOptions: BundleAgentOptions = options.bundle;
 
@@ -317,7 +329,7 @@ class IsolatedRun {
       } catch (error) {
         const summary = failedFileSummary(name, error, Date.now() - start);
         const [suite] = summary.testSuitesResults;
-        printTestSuiteResult(suite);
+        (this.runnerOptions.printSuite ?? printTestSuiteResult)(suite);
         if (suite.testResult !== undefined) this.runnerOptions.onEvent?.({ type: "test", suite: name, path: [name], result: suite.testResult });
         this.runnerOptions.onEvent?.({ type: "suite", result: suite });
         summaries.push(summary);

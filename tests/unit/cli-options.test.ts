@@ -164,7 +164,35 @@ describe("parseCliOptions", () => {
     it("parses --reporter", () => {
       expect(parse("-f x ./t").reporter).toBe("pretty");
       expect(parse("-f x --reporter ndjson ./t").reporter).toBe("ndjson");
-      expect(() => parse("-f x --reporter json ./t")).toThrow(/Invalid --reporter "json": must be one of pretty, ndjson/);
+      expect(parse("-f x --reporter failures ./t").reporter).toBe("failures");
+      expect(() => parse("-f x --reporter json ./t")).toThrow(/Invalid --reporter "json": must be one of pretty, ndjson, failures/);
+    });
+
+    it("takes the reporter from $FRIDA_TEST_REPORTER unless --reporter is given", () => {
+      expect(parse("-f x ./t", { FRIDA_TEST_REPORTER: "failures" }).reporter).toBe("failures");
+      expect(parse("-f x ./t", { FRIDA_TEST_REPORTER: "ndjson" }).reporter).toBe("ndjson");
+      expect(parse("-f x ./t", { FRIDA_TEST_REPORTER: "" }).reporter).toBe("pretty");
+      expect(parse("-f x --reporter pretty ./t", { FRIDA_TEST_REPORTER: "failures" }).reporter).toBe("pretty");
+      expect(parse("-f x --reporter failures ./t", { FRIDA_TEST_REPORTER: "json" }).reporter).toBe("failures");
+    });
+
+    it("rejects an unknown $FRIDA_TEST_REPORTER like an unknown --reporter", () => {
+      expect(() => parse("-f x ./t", { FRIDA_TEST_REPORTER: "json" })).toThrow(CliError);
+      expect(() => parse("-f x ./t", { FRIDA_TEST_REPORTER: "json" })).toThrow(
+        /Invalid FRIDA_TEST_REPORTER "json": must be one of pretty, ndjson, failures/,
+      );
+    });
+
+    it("takes the grace of the blocked-agent watchdog from $FRIDA_TEST_WATCHDOG_GRACE_MS", () => {
+      expect(parse("-f x ./t").runner).not.toHaveProperty("watchdogGraceMs");
+      expect(parse("-f x ./t", { FRIDA_TEST_WATCHDOG_GRACE_MS: "" }).runner).not.toHaveProperty("watchdogGraceMs");
+      expect(parse("-f x ./t", { FRIDA_TEST_WATCHDOG_GRACE_MS: "1000" }).runner.watchdogGraceMs).toBe(1000);
+      expect(parse("-f x ./t", { FRIDA_TEST_WATCHDOG_GRACE_MS: "0" }).runner.watchdogGraceMs).toBe(0);
+      for (const value of ["-1", "1.5", "soon", "99999999999"]) {
+        expect(() => parse("-f x ./t", { FRIDA_TEST_WATCHDOG_GRACE_MS: value })).toThrow(
+          /FRIDA_TEST_WATCHDOG_GRACE_MS must be a non-negative integer/,
+        );
+      }
     });
 
     it("keeps the checks of --isolate", () => {

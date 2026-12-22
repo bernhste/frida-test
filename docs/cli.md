@@ -10,12 +10,14 @@ frida-test [options] <dir...>
 
 The device, target and session options are those of Frida's own CLI with the test directories. Like `frida`, `frida-test` uses the local device unless told otherwise, and reads these environment variables:
 
-| Environment variable                               | Description                                                                                                  |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `FRIDA_DEVICE`                                     | The device ID to use when none of `-D`, `-U`, `-R` and `-H` is given                                         |
-| `FRIDA_HOST`                                       | The remote frida-server to use when none of `-D`, `-U`, `-R` and `-H` is given and `FRIDA_DEVICE` is not set |
-| `FRIDA_CERTIFICATE`, `FRIDA_ORIGIN`, `FRIDA_TOKEN` | Defaults for `--certificate`, `--origin` and `--token`                                                       |
-| `FRIDA_DEVICE_OPTIONS`                             | Device options, as with `--device-option`, separated by spaces (shell quoting applies)                       |
+| Environment variable                               | Description                                                                                                                                                          |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FRIDA_DEVICE`                                     | The device ID to use when none of `-D`, `-U`, `-R` and `-H` is given                                                                                                 |
+| `FRIDA_HOST`                                       | The remote frida-server to use when none of `-D`, `-U`, `-R` and `-H` is given and `FRIDA_DEVICE` is not set                                                         |
+| `FRIDA_CERTIFICATE`, `FRIDA_ORIGIN`, `FRIDA_TOKEN` | Defaults for `--certificate`, `--origin` and `--token`                                                                                                               |
+| `FRIDA_DEVICE_OPTIONS`                             | Device options, as with `--device-option`, separated by spaces (shell quoting applies)                                                                               |
+| `FRIDA_TEST_REPORTER`                              | The reporter (`pretty`, `ndjson` or `failures`) to use when `--reporter` is not given                                                                                |
+| `FRIDA_TEST_WATCHDOG_GRACE_MS`                     | How long past a step's timeout the agent may stay silent before it counts as blocked, in milliseconds (default: `5000`; see [Timeouts](./writing-tests.md#timeouts)) |
 
 Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Remote options (`--certificate`, `--origin`, `--token`, `--keepalive-interval`) only apply with `-R` or `-H`.
 
@@ -48,7 +50,7 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `--linker-notifier-offset <offset>`    | Add a linker notifier OFFSET, decimal or `0x` hex (may be specified multiple times)                                                                                                                                     |
 | `-o, --out <path>`                     | Path of the output file for the JSON report (default: disabled; see [JSON Report](./reports.md#json-report))                                                                                                            |
 | `-g, --test-name-pattern <regex>`      | Run only the tests whose full name matches REGEX, case-insensitively; the others are reported as skipped (see [Filtering Tests by Name](./writing-tests.md#filtering-tests-by-name))                                    |
-| `--reporter <pretty\|ndjson>`          | `ndjson` streams one JSON record per line to stdout, and prints for people to stderr (default: `pretty`; see [Streaming Results](./reports.md#streaming-results))                                                       |
+| `--reporter <name>`                    | `pretty` (default), `failures` (only what failed and the summary) or `ndjson` (JSON records on stdout); `FRIDA_TEST_REPORTER` sets it too (see [Reporters](./reports.md#reporters))                                     |
 | `-t, --timeout <s>`                    | Abort the run after this many seconds (default: `600`, `0` disables, at most `2147483`)                                                                                                                                 |
 | `-d, --delay <s>`                      | Start running the test suites after this many whole seconds (default: `0`, at most `2147483`)                                                                                                                           |
 | `--runtime <qjs\|v8>`                  | Script runtime to run the tests in (default: Frida's default, QuickJS)                                                                                                                                                  |

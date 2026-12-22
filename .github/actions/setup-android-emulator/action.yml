@@ -1,5 +1,5 @@
 name: Setup Android Emulator
-description: Enable KVM and restore the AVD with its booted snapshot, or create both
+description: Enable KVM and restore the AVD with its booted snapshot, its system image and the emulator, or create them
 
 inputs:
   api-level:
@@ -16,6 +16,14 @@ runs:
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
 
+    # The system image and the emulator are cached with the AVD that needs them: sdkmanager, which the emulator runner
+    # calls, takes most of a minute to download them and skips what is installed. The SDK of the runner image belongs
+    # to root, so the two directories are created for the user who restores the cache.
+    - name: Prepare the SDK directories of the cache
+      shell: bash
+      run: |
+        sudo mkdir -p "$ANDROID_HOME/system-images" "$ANDROID_HOME/emulator"
+        sudo chown "$USER" "$ANDROID_HOME" "$ANDROID_HOME/system-images" "$ANDROID_HOME/emulator"
     - name: Restore AVD snapshot
       uses: actions/cache/restore@v6.1.0
       id: avd-cache
@@ -23,6 +31,8 @@ runs:
         path: |
           ~/.android/avd/*
           ~/.android/adb*
+          /usr/local/lib/android/sdk/system-images/android-${{ inputs.api-level }}
+          /usr/local/lib/android/sdk/emulator
         key: avd-${{ inputs.api-level }}-${{ hashFiles('.github/actions/setup-android-emulator/action.yml', '.github/scripts/android/settle-emulator.sh') }}
 
     # the snapshot is saved when the emulator stops, so after the boot broadcasts the script waits for
@@ -58,4 +68,6 @@ runs:
         path: |
           ~/.android/avd/*
           ~/.android/adb*
+          /usr/local/lib/android/sdk/system-images/android-${{ inputs.api-level }}
+          /usr/local/lib/android/sdk/emulator
         key: ${{ steps.avd-cache.outputs.cache-primary-key }}

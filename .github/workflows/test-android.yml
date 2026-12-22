@@ -51,15 +51,15 @@ jobs:
     uses: ./.github/workflows/build.yml
 
   test:
-    name: Android API ${{ matrix.api-level }} (${{ matrix.runtime }})
+    name: Android API ${{ matrix.api-level }}
     runs-on: ubuntu-24.04
     needs: build
     timeout-minutes: 30
     strategy:
-      # one runtime failing should not cancel the other, their results are what tells the two apart
+      # one API level failing should not cancel the other
       fail-fast: false
+      # both runtimes run in one job, one after the other: booting the emulator takes longer than the tests of a runtime
       matrix:
-        runtime: [qjs, v8]
         api-level: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '[35, 36]' || inputs.api-levels && format('[{0}]', inputs.api-levels) || '[29, 31, 32, 33, 34, 35, 36]') }}
 
     steps:
@@ -113,22 +113,26 @@ jobs:
             bash .github/scripts/android/settle-emulator.sh
             # the read-only token, for the GitHub API call that reads the SHA-256 of a frida-server it downloads
             GH_TOKEN="${{ github.token }}" bash .github/scripts/android/install-frida-server.sh
-            bash .github/scripts/android/run-tests.sh "${{ matrix.runtime }}"
+            bash .github/scripts/android/run-tests.sh qjs v8
 
       # the API levels can come from the event, so they reach the script through the environment
       - name: Summarize test results
         if: always()
         env:
-          TITLE: Agent suites (Android API ${{ matrix.api-level }}, ${{ matrix.runtime }})
-        run: node .github/scripts/summarize-test-results.mjs test-results.json "$TITLE"
-
+          DEVICE: Android API ${{ matrix.api-level }}
+        run: |
+          status=0
+          for runtime in qjs v8; do
+            node .github/scripts/summarize-test-results.mjs "test-results-$runtime.json" "Agent suites ($DEVICE, $runtime)" || status=1
+          done
+          exit "$status"
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-results-android-api${{ matrix.api-level }}-${{ matrix.runtime }}
+          name: test-results-android-api${{ matrix.api-level }}
           path: |
-            test-results.json
-            test-output-cli.log
-            logcat-android.txt
+            test-results-*.json
+            test-output-cli-*.log
+            logcat-android-*.txt
           if-no-files-found: ignore

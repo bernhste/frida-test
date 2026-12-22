@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -16,7 +17,8 @@ const usage = `
   Commands:
     list                            Show the devices and whether they are reachable
     test                            Run the agent suites on the selected devices, on QuickJS and on V8 (--runtime
-                                    after \`--\` for one of them)
+                                    after \`--\` for one of them). Several devices are tested at the same time, and
+                                    the output of each is printed when it is done
 
   Options:
     -d, --device <name>             A device of frida-test-devices.yaml; can be given several times
@@ -141,9 +143,26 @@ function portOpen(address) {
   });
 }
 
-function run(command, env = {}) {
+// A device tested next to others collects its output in `log`, which is printed as one block; without `log` it is printed live.
+function say(log, text) {
+  if (log) {
+    log.push(`${text}\n`);
+  } else {
+    console.log(text);
+  }
+}
+
+function run(command, env = {}, log = null) {
   return new Promise((resolve) => {
-    const child = spawn(command[0], command.slice(1), { cwd: root, stdio: "inherit", env: { ...process.env, ...env } });
+    const child = spawn(command[0], command.slice(1), {
+      cwd: root,
+      stdio: log ? ["ignore", "pipe", "pipe"] : "inherit",
+      env: { ...process.env, ...env },
+    });
+    if (log) {
+      child.stdout.on("data", (chunk) => log.push(chunk));
+      child.stderr.on("data", (chunk) => log.push(chunk));
+    }
     child.on("error", () => resolve(1));
     child.on("close", (code) => resolve(code ?? 1));
   });
@@ -247,7 +266,7 @@ async function openAppSession(device, appium) {
   };
 }
 
-async function restartIosApp(device, { appium }) {
+async function restartIosApp(device, { appium }, log) {
   if (device.local) {
     // prints e.g. `org.frida-test.target: 12345`
     device.pid = (await capture(["xcrun", "simctl", "launch", "--terminate-running-process", "booted", IOS_APP])).trim().split(" ").pop();
@@ -262,7 +281,7 @@ async function restartIosApp(device, { appium }) {
         // Every app with Frida Gadget listens on the same port, e.g. a target app of frooky.
         const active = await session.activeBundleId();
         if (active && active !== IOS_APP && active !== SPRINGBOARD) {
-          console.log(`Closing ${active}, which holds the port of Frida Gadget`);
+          say(log, `Closing ${active}, which holds the port of Frida Gadget`);
           await session.terminate(active);
         }
         if (!(await waitForPort(device.address, false, GADGET_CLOSE_TIMEOUT_MS))) {
@@ -287,14 +306,14 @@ function hasOption(args, ...names) {
 }
 
 function hasPaths(args) {
-  return args.some((arg) => /\.test\.ts$|^\.{0,2}\//.test(arg));
+  return args.some((arg) => /\.test\.ts$|^\.{0,2}\//.test(arg) || (!arg.startsWith("-") && existsSync(path.resolve(root, arg))));
 }
 
-async function testDevice(device, options) {
+async function testDevice(device, options, log) {
   const { cli, fridaTestArgs, noRestart } = options;
   const reason = await unreachableReason(device, options);
   if (reason) {
-    console.error(`Not reachable: ${reason}`);
+    say(log, `Not reachable: ${reason}`);
     return [{ what: "reachable", ok: false }];
   }
   const env = deviceEnv(device);
@@ -306,20 +325,20 @@ async function testDevice(device, options) {
     // A fresh app for every run: the one before may have left hooks, or have crashed the app.
     if (device.platform === "ios" && !noRestart) {
       try {
-        await restartIosApp(device, options);
+        await restartIosApp(device, options, log);
       } catch (error) {
-        console.error(`Cannot restart the app: ${error.message}`);
+        say(log, `Cannot restart the app: ${error.message}`);
         results.push({ what, ok: false });
         continue;
       }
     }
     const runtimeArgs = runtime ? ["--runtime", runtime] : [];
-    const code = await run([process.execPath, "bin/frida-test.js", ...targetArgs(device), ...runtimeArgs, ...fridaTestArgs, ...paths], env);
+    const code = await run([process.execPath, "bin/frida-test.js", ...targetArgs(device), ...runtimeArgs, ...fridaTestArgs, ...paths], env, log);
     results.push({ what, ok: code === 0 });
   }
   if (cli && device.platform === "android") {
     for (const check of CLI_CHECKS) {
-      const code = await run([process.execPath, `tests/integration/cli/${check}.mjs`, ...targetArgs(device)], env);
+      const code = await run([process.execPath, `tests/integration/cli/${check}.mjs`, ...targetArgs(device)], env, log);
       results.push({ what: `CLI check ${check}`, ok: code === 0 });
     }
   }
@@ -416,14 +435,24 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  // One after the other: runs on devices of one adb server spawn the same target, and the output stays readable.
-  const summary = [];
-  for (const device of selected) {
-    console.log(`\n===== ${device.name} (${device.platform} ${device.kind}, ${device.label}) =====`);
-    for (const result of await testDevice(device, options)) {
-      summary.push({ device: device.name, ...result });
-    }
-  }
+  // Each device has its own target, so they are tested at the same time; the runs on one device follow each other.
+  const together = selected.length > 1;
+  const perDevice = await Promise.all(
+    selected.map(async (device) => {
+      const title = `\n===== ${device.name} (${device.platform} ${device.kind}, ${device.label}) =====`;
+      const log = together ? [] : null;
+      if (!together) {
+        console.log(title);
+      }
+      const results = await testDevice(device, options, log);
+      if (together) {
+        console.log(title);
+        process.stdout.write(Buffer.concat(log.map((chunk) => Buffer.from(chunk))));
+      }
+      return results.map((result) => ({ device: device.name, ...result }));
+    }),
+  );
+  const summary = perDevice.flat();
   console.log("\n===== Summary =====");
   for (const { device, what, ok } of summary) {
     console.log(`${ok ? "passed" : "FAILED"}  ${device}: ${what}`);

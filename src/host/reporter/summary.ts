@@ -16,33 +16,39 @@ function formatCount(passed: number, failed: number, skipped: number, total: num
   return parts.join(", ");
 }
 
-export function printSummary(summary: RunSummary): void {
+export interface SummaryOptions {
+  failuresOnly?: boolean;
+}
+
+export function printSummary(summary: RunSummary, { failuresOnly = false }: SummaryOptions = {}): void {
   const { total, passed, failed, skipped, durationMs, testSuitesResults, incomplete, aborted } = summary;
   const suitePassed = testSuitesResults.filter((s) => s.status === "passed").length;
   const suiteFailed = testSuitesResults.filter((s) => s.status === "failed").length;
   const suiteSkipped = testSuitesResults.filter((s) => s.status === "skipped").length;
 
-  console.log();
-  console.log("------------------------------------------------------------------------------");
-  console.log();
-  console.log(chalk.bold("Test Suites"));
-  for (const suite of testSuitesResults) {
-    const symbol = STATUS_SYMBOLS[suite.status] || "?";
-    console.log(`  ${symbol} ${safe(suite.name)}`);
+  if (!failuresOnly) {
+    console.log();
+    console.log("------------------------------------------------------------------------------");
+    console.log();
+    console.log(chalk.bold("Test Suites"));
+    for (const suite of testSuitesResults) {
+      const symbol = STATUS_SYMBOLS[suite.status] || "?";
+      console.log(`  ${symbol} ${safe(suite.name)}`);
 
-    if (suite.status === "failed" && suite.testResult?.error?.message) {
-      for (const line of safe(suite.testResult.error.message).split("\n")) {
-        console.log(chalk.red(`      ${line}`));
+      if (suite.status === "failed" && suite.testResult?.error?.message) {
+        for (const line of safe(suite.testResult.error.message).split("\n")) {
+          console.log(chalk.red(`      ${line}`));
+        }
       }
     }
+    console.log();
   }
 
   if (aborted) {
-    console.log();
     console.log(chalk.red.bold(`Run aborted (${aborted.reason}): `) + chalk.red(safe(aborted.message)));
+    console.log();
   }
 
-  console.log();
   console.log(chalk.bold("Summary"));
   console.log(`  Suites:   ${formatCount(suitePassed, suiteFailed, suiteSkipped, testSuitesResults.length)}`);
   console.log(`  Tests:    ${formatCount(passed, failed, skipped, total, incomplete)}`);

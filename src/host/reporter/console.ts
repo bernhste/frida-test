@@ -1,5 +1,5 @@
 import { logger } from "../logger.js";
-import { type TestResult, type TestStatus, type TestSuiteResult } from "../protocol.js";
+import type { TestError, TestResult, TestStatus, TestSuiteResult } from "../protocol.js";
 import { escapeControlChars as safe } from "../sanitize.js";
 import { formatErrorDiff } from "./diff.js";
 
@@ -20,24 +20,26 @@ export function stackFrames(stack: string, message: string): string {
   return stack;
 }
 
+export function formatError(error: TestError, indent: string): string[] {
+  const lines = [`${indent}Error: ${safe(error.message)}`];
+  const diff = formatErrorDiff(error);
+  if (diff.length > 0) {
+    lines.push(diff.map((line) => (line === "" ? "" : `${indent}${line}`)).join("\n"));
+  }
+  const frames = error.stack ? safe(stackFrames(error.stack, error.message)) : "";
+  if (frames) {
+    lines.push(`${indent}${frames.replace(/\n/g, `\n${indent}`)}`);
+  }
+  return lines;
+}
+
 function formatTestResult(node: TestResult, depth: number, lines: string[]): void {
   const indent = "  ".repeat(depth);
   const symbol = STATUS_SYMBOLS[node.status] || "?";
 
   lines.push(`${indent}${symbol} ${safe(node.name)} (${node.durationMs}ms)`);
 
-  if (node.error) {
-    const errorIndent = "  ".repeat(depth + 1);
-    lines.push(`${errorIndent}Error: ${safe(node.error.message)}`);
-    const diff = formatErrorDiff(node.error);
-    if (diff.length > 0) {
-      lines.push(diff.map((line) => (line === "" ? "" : `${errorIndent}${line}`)).join("\n"));
-    }
-    const frames = node.error.stack ? safe(stackFrames(node.error.stack, node.error.message)) : "";
-    if (frames) {
-      lines.push(`${errorIndent}${frames.replace(/\n/g, `\n${errorIndent}`)}`);
-    }
-  }
+  if (node.error) lines.push(...formatError(node.error, "  ".repeat(depth + 1)));
 
   for (const child of node.children ?? []) {
     formatTestResult(child, depth + 1, lines);
@@ -51,10 +53,14 @@ export function formatTestSuiteResult(suite: TestSuiteResult): string {
   return lines.join("\n");
 }
 
-// Print errors on the same stream as suite headers so CI logs don't interleave stdout and stderr out of order.
-export function printTestSuiteResult(suite: TestSuiteResult): void {
-  console.log(formatTestSuiteResult(suite));
+export function warnIfWithoutResults(suite: TestSuiteResult): void {
   if (!suite.testResult && suite.status !== "skipped") {
     logger.warn(`No results for test suite "${suite.name}".`);
   }
+}
+
+// Print errors on the same stream as suite headers so CI logs don't interleave stdout and stderr out of order.
+export function printTestSuiteResult(suite: TestSuiteResult): void {
+  console.log(formatTestSuiteResult(suite));
+  warnIfWithoutResults(suite);
 }

@@ -11,7 +11,9 @@ const cliPath = path.join(repoRoot, "bin", "frida-test.js");
 const fixtures = path.join(repoRoot, "tests", "integration", "cli", "fixtures");
 const abortedRunDir = path.join(fixtures, "aborted-run");
 const targetArgs = process.argv.slice(2);
-// Well past the watchdog (300ms test timeout + 5s grace) plus cleanup, well short of the 600s default -t.
+// The fixtures' steps answer within milliseconds, so the checks don't wait frida-test's 5 s before they call an agent blocked.
+const WATCHDOG_GRACE_MS = 1000;
+// Well past the watchdog (300ms test timeout + grace) plus cleanup, well short of the 600s default -t.
 const RUN_TIMEOUT_MS = 120_000;
 
 let cliOutput = "";
@@ -23,7 +25,7 @@ async function runCli(args) {
     const child = spawn(process.execPath, [cliPath, ...targetArgs, "-o", outPath, ...args], {
       cwd: repoRoot,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, FORCE_COLOR: "0" },
+      env: { ...process.env, FORCE_COLOR: "0", FRIDA_TEST_WATCHDOG_GRACE_MS: String(WATCHDOG_GRACE_MS) },
     });
     let output = "";
     const onData = (chunk) => {

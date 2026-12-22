@@ -14,14 +14,14 @@ const RUN_TIMEOUT_MS = 120_000;
 
 let cliOutput = "";
 
-async function runCli(args) {
+async function runCli(args, env = {}) {
   const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
   const outPath = path.join(outDir, "report.json");
   try {
     const child = spawn(process.execPath, [cliPath, ...targetArgs, "-o", outPath, ...args], {
       cwd: repoRoot,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, FORCE_COLOR: "0" },
+      env: { ...process.env, FRIDA_TEST_REPORTER: "", FORCE_COLOR: "0", ...env },
     });
     let stdout = "";
     let stderr = "";
@@ -124,6 +124,60 @@ const cases = [
       );
       assert.deepEqual(output[1].location, at(5, 3));
       assert.match(stderr, /Test suite "Reporting" passed/, "what people read goes to stderr");
+    },
+  ],
+  [
+    "--reporter failures prints the failed tests with their error and output, the summary, and nothing about the others",
+    async () => {
+      const { code, stdout, report } = await runCli([fixture, "--reporter", "failures"]);
+      assert.equal(code, 1, "expected exit code 1: a test fails on purpose");
+      assert.deepEqual([report.total, report.passed, report.failed], [4, 2, 2], "the JSON report is the one of the pretty reporter");
+      assert.deepEqual(findTest(report, "logs from the test").output, [
+        { level: "info", text: "before each" },
+        { level: "warning", text: "from the test" },
+      ]);
+
+      assert.match(stdout, /^❌ Reporting › SSL › fails with a diff \(\d+ms\)\n {2}Error: Expected \{/m);
+      assert.match(stdout, /^ {2}- Expected\n {2}\+ Received$/m);
+      const testFrame = new RegExp(`^\\s+at .*?\\(?${fixture.replace(/[.\\/]/g, "\\$&")}:10:\\d+\\)?$`, "m");
+      assert.match(stdout, testFrame);
+      assert.match(stdout, /^ {2}Output:\n {4}before each\n\n/m, "a failed test's output follows its error");
+      assert.match(stdout, /^❌ Values › diffs only what toEqual compares \(\d+ms\)$/m);
+      assert.doesNotMatch(stdout, /Test suite|Test Suites|logs from the test|from the test|other beforeAll|is filtered out by name/);
+      assert.equal(stdout.split("before each").length, 2, "the output of the test that passed is not printed");
+      assert.match(
+        stdout,
+        /\nSummary\n {2}Suites: {3}1 passed, 2 failed, 3 total\n {2}Tests: {4}2 passed, 2 failed, 4 total\n {2}Duration: [\d.]+m?s\n\n FAIL {2}2 test\(s\) failed\n\n$/,
+      );
+    },
+  ],
+  [
+    "FRIDA_TEST_REPORTER=failures prints only the summary of a run that passes, also with -g",
+    async () => {
+      const { code, stdout } = await runCli([fixture, "-g", "reporting .* test$"], { FRIDA_TEST_REPORTER: "failures" });
+      assert.equal(code, 0, "expected exit code 0: the failing tests are filtered out");
+      assert.match(
+        stdout,
+        /^Summary\n {2}Suites: {3}1 passed, 2 skipped, 3 total\n {2}Tests: {4}1 passed, 3 skipped, 4 total\n {2}Duration: [\d.]+m?s\n\n PASS {2}All tests passed\n\n$/,
+      );
+    },
+  ],
+  [
+    "--reporter wins over FRIDA_TEST_REPORTER, and an unknown value of either is rejected",
+    async () => {
+      const { code, stdout } = await runCli([fixture, "--reporter", "pretty"], { FRIDA_TEST_REPORTER: "failures" });
+      assert.equal(code, 1);
+      assert.match(stdout, /Test suite "Reporting" failed/);
+      assert.match(stdout, /logs from the test \(\d+ms\)/);
+
+      for (const [args, env, source] of [
+        [["--reporter", "short"], {}, "--reporter"],
+        [[], { FRIDA_TEST_REPORTER: "short" }, "FRIDA_TEST_REPORTER"],
+      ]) {
+        const rejected = await runCli([fixture, ...args], env).catch((error) => error);
+        assert.ok(rejected instanceof Error, `${source}=short must not run the tests`);
+        assert.ok(cliOutput.includes(`Invalid ${source} "short": must be one of pretty, ndjson, failures`), `the error names ${source}`);
+      }
     },
   ],
 ];

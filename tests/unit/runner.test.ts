@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { Device } from "frida";
-import type { RunSummary, TestResult } from "../../src/host/protocol.js";
+import type { RunSummary, TestResult, TestSuiteResult } from "../../src/host/protocol.js";
 import { TestRunner, type TestRunnerOptions } from "../../src/host/runner.js";
 
 type Handler = (...args: any[]) => void;
@@ -642,6 +642,33 @@ describe("TestRunner", () => {
       await runner.initialize();
       logs("loaded", "warning");
       expect(defaultLogHandler).toHaveBeenCalledWith("warning", "loaded");
+    });
+
+    it("prints suites with printSuite, and no agent log itself when printOutput is false", async () => {
+      const printed: TestSuiteResult[] = [];
+      const { runner, script, send, logs, defaultLogHandler } = setup({
+        options: { printSuite: (suite) => printed.push(suite), printOutput: false },
+      });
+      await runner.initialize();
+      const leaf: TestResult = { name: "t", status: "failed", durationMs: 1, error: { message: "boom" } };
+      const tree: TestResult = { name: "s", status: "failed", durationMs: 2, children: [leaf] };
+      script.exports.runTests.mockImplementationOnce(async () => {
+        send({ type: "test-suite-started", name: "s" });
+        logs("outside any test");
+        send({ type: "step-started", suite: "s", path: ["s", "t"], step: "test", timeoutMs: 5 });
+        logs("from the test", "warning");
+        send({ type: "test-finished", suite: "s", path: ["s", "t"], result: structuredClone(leaf) });
+        send({ type: "test-suite-finished", name: "s", result: { name: "s", status: "failed", testResult: structuredClone(tree) } });
+        return { ...summary, passed: 0, failed: 1, testSuitesResults: [{ name: "s", status: "failed", testResult: structuredClone(tree) }] };
+      });
+
+      await runner.runTests();
+
+      expect(defaultLogHandler).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      expect(printed).toEqual([
+        { name: "s", status: "failed", testResult: { ...tree, children: [{ ...leaf, output: [{ level: "warning", text: "from the test" }] }] } },
+      ]);
     });
 
     it("streams a run's events, with what each test logged and where it was declared", async () => {

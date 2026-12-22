@@ -7,7 +7,9 @@ import type { SpawnSettings, TargetDef } from "./target.js";
 
 export class CliError extends Error {}
 
-export type Reporter = "pretty" | "ndjson";
+const REPORTERS = ["pretty", "ndjson", "failures"] as const;
+
+export type Reporter = (typeof REPORTERS)[number];
 
 function fail(message: string): never {
   throw new CliError(message);
@@ -51,6 +53,8 @@ export interface CliEnv {
   FRIDA_ORIGIN?: string;
   FRIDA_TOKEN?: string;
   FRIDA_DEVICE_OPTIONS?: string;
+  FRIDA_TEST_REPORTER?: string;
+  FRIDA_TEST_WATCHDOG_GRACE_MS?: string;
 }
 
 export function parseTypedOption(option: string): [string, string | boolean | number] {
@@ -299,7 +303,12 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       fail(`Invalid --test-name-pattern "${testNamePattern}": ${(error as Error).message}`);
     }
   }
-  const reporter = oneOf(values.reporter, "--reporter", ["pretty", "ndjson"] as const) ?? "pretty";
+  const reporter =
+    oneOf(values.reporter, "--reporter", REPORTERS) ?? oneOf(env.FRIDA_TEST_REPORTER || undefined, "FRIDA_TEST_REPORTER", REPORTERS) ?? "pretty";
+
+  const watchdogGraceMs = env.FRIDA_TEST_WATCHDOG_GRACE_MS
+    ? parseNonNegativeInt(env.FRIDA_TEST_WATCHDOG_GRACE_MS, "FRIDA_TEST_WATCHDOG_GRACE_MS", MAX_TIMER_SECONDS * 1000)
+    : undefined;
 
   const runtime = oneOf(values.runtime, "--runtime", ["qjs", "v8"] as const) as AgentRuntime | undefined;
 
@@ -327,6 +336,12 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     isolate: values.isolate,
     reporter,
     bundle: { keep: values.keep },
-    runner: { runtime, pause: values.pause, session, ...(testNamePattern !== undefined && { testNamePattern }) },
+    runner: {
+      runtime,
+      pause: values.pause,
+      session,
+      ...(testNamePattern !== undefined && { testNamePattern }),
+      ...(watchdogGraceMs !== undefined && { watchdogGraceMs }),
+    },
   };
 }

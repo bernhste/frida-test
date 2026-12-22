@@ -2,9 +2,69 @@
 
 [← Back to README](../README.md)
 
-Besides the console output, `frida-test` can write the results as a JSON report after the run (`-o`) or stream them as NDJSON while the run happens (`--reporter ndjson`).
+`frida-test` prints the results to the console with one of three [reporters](#reporters), and can also write them as a JSON report after the run (`-o`).
 
 Text that comes from the agent (names, error messages and stacks, logged output) has its control characters (except tab and line feed), DEL, C1 controls and Unicode bidirectional overrides replaced by `\uXXXX` escapes, in the reports as in the console output (see [Security](./security.md#what-frida-test-protects)).
+
+## Reporters
+
+`--reporter` chooses what `frida-test` prints while the run happens. The exit code and the JSON report of `-o` are the same with each of them.
+
+| Reporter   | Prints                                                                                                                            |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `pretty`   | The default: what the tests log as they log it, every suite with all of its tests, and a summary                                  |
+| `failures` | Only what failed, and the summary (see [Only the Failures](#only-the-failures))                                                   |
+| `ndjson`   | One JSON record per line on stdout, for tools, and the output of `pretty` on stderr (see [Streaming Results](#streaming-results)) |
+
+The environment variable `FRIDA_TEST_REPORTER` sets the reporter when `--reporter` is not given, so that the scripts of a project can stay as they are:
+
+```bash
+FRIDA_TEST_REPORTER=failures npm test
+```
+
+`frida-test` never chooses a reporter by itself: output that goes into a pipe or a file is the same as in a terminal.
+
+### Only the Failures
+
+`--reporter failures` is for large suites, and for whoever only needs to know whether the run passed and what failed, such as a CI log or an AI agent that runs the tests. A run in which everything passes prints only the summary:
+
+```text
+Summary
+  Suites:   6 passed, 6 total
+  Tests:    12 passed, 12 total
+  Duration: 264ms
+
+ PASS  All tests passed
+```
+
+Each failure is printed when its suite is done, under its full name (the suite, the nested `describe` blocks and the test), with what `pretty` prints for it (the message, the diff and the stack) and what the test logged with `console.*`, including from its `beforeEach`/`afterEach` hooks:
+
+```text
+❌ Network › SSL › pins the certificate (3ms)
+  Error: Expected "a" to be "b"
+  - Expected
+  + Received
+
+  - b
+  + a
+      at <anonymous> (tests/network.test.ts:10:57)
+  Output:
+    hooking SSL_read
+    [warning] no pin for example.org
+
+Summary
+  Suites:   5 passed, 1 failed, 6 total
+  Tests:    11 passed, 1 failed, 12 total
+  Duration: 271ms
+
+ FAIL  1 test(s) failed
+```
+
+- Suites and tests that passed or were skipped are only counted, also those that `-g` skips.
+- A `describe` that threw, or whose `beforeAll` hook threw, is printed once, with the number of its tests that failed with it. A failed `afterAll` hook is printed as `afterAll hook` of its `describe`.
+- When the run is aborted (a crash, a blocked agent), the step that was running is printed as a failure, followed by what was not run and by `Run aborted` above the summary.
+- What the agent logs is not printed as it happens. The lines a failed test logged are printed with it; the lines of tests that passed, and lines logged outside a test (in a `beforeAll`/`afterAll` hook or when a file loads), are not printed. Use `pretty` to see them.
+- Warnings and errors of `frida-test` itself, such as a test file that does not compile or load, are printed to stderr as with `pretty`.
 
 ## JSON Report
 
