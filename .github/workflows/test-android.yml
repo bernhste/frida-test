@@ -1,6 +1,6 @@
 name: Test Android
 
-# The npm package, and with it the agent suites and CLI checks on an Android emulator, on QuickJS and V8. Also a gate of
+# The npm package, and with it the agent suites and CLI checks on emulators with Android 15 and 16, on QuickJS and V8. Also a gate of
 # publish.yml, which publishes the package built here. The unit tests and static checks run in verify.yml, the iOS
 # Simulator in test-ios.yml.
 
@@ -29,12 +29,12 @@ on:
   # pull requests from forks, which push events of this repository don't cover; see `if:` of the jobs
   pull_request:
     paths: *paths
-  # other API levels than the one of a push
+  # all API levels unless api-levels is set; a push, pull request or release tests API 35 and 36 (Android 15 and 16)
   workflow_dispatch:
     inputs:
       api-levels:
-        description: "Comma-separated Android API levels, e.g. 36 or 29, 36"
-        default: "34"
+        description: "Comma-separated Android API levels, e.g. 36 or 29, 36. Empty: all."
+        default: ""
 
 permissions:
   contents: read
@@ -60,7 +60,7 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [qjs, v8]
-        api-level: ${{ fromJSON(format('[{0}]', inputs.api-levels || '34')) }}
+        api-level: ${{ fromJSON(github.event_name != 'workflow_dispatch' && '[35, 36]' || inputs.api-levels && format('[{0}]', inputs.api-levels) || '[29, 31, 32, 33, 34, 35, 36]') }}
 
     steps:
       - name: Checkout repository
@@ -68,11 +68,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # the minimum of `engines` in package.json; test-ios.yml runs the host on the current version
       - name: Setup Node.js
         uses: ./.github/actions/setup-node
-        with:
-          node-version: "24"
 
       - name: Download frida-test artifact
         uses: actions/download-artifact@v8.0.2

@@ -4,7 +4,7 @@ description: Enable KVM and restore the AVD with its booted snapshot, or create 
 inputs:
   api-level:
     description: Android API level
-    default: "34"
+    default: "35"
 
 runs:
   using: composite

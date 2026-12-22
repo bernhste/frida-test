@@ -1,0 +1,420 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const usage = `
+  Usage: node scripts/devices.mjs <command> [options] [-- <frida-test options>]
+
+  Runs the integration tests on the devices of frida-test-devices.yaml (see frida-test-devices.yaml.example), which
+  has the format of frooky's frooky-devices.yaml. An Android device needs frida-server. An iOS Simulator needs the
+  target app of tests/target-apps/ios/ built with GADGET=1: it is restarted through the WebDriverAgent on port 8100 of
+  the entry's host. iPhones are listed, but not tested: the target app has no build for devices.
+
+  Commands:
+    list                            Show the devices and whether they are reachable
+    test                            Run the agent suites on the selected devices, on QuickJS and on V8
+
+  Options:
+    -d, --device <name>             A device of frida-test-devices.yaml; can be given several times
+    -a, --all                       All devices that can be tested
+    --cli                           Also run the CLI checks (Android only: they spawn and kill their target)
+    --local-simulator               The booted iOS Simulator of this Mac instead of a device of the file
+    --appium <url>                  Restart the iOS app through this Appium server instead of the WebDriverAgent
+    --no-restart                    Use the iOS app as it runs
+    -h, --help                      Show this help message
+
+  What follows \`--\` goes to frida-test, e.g. \`-- --runtime v8 -g toEqual ./tests/integration/suites/matchers.test.ts\`.
+`;
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CONFIG_NAME = "frida-test-devices.yaml";
+const CONFIG_KEYS = { gadget: "text", simulator: "boolean", adb: "text", serial: "text" };
+const GADGET_PORT = 27042;
+const ADB_PORT = 5037;
+const WDA_PORT = 8100;
+const REACHABLE_TIMEOUT_MS = 2000;
+const WEBDRIVER_TIMEOUT_MS = 60_000;
+const GADGET_CLOSE_TIMEOUT_MS = 5000;
+const GADGET_OPEN_TIMEOUT_MS = 30_000;
+const IOS_APP = process.env.FRIDA_TEST_APP ?? "org.frida-test.target";
+const SPRINGBOARD = "com.apple.springboard";
+const LOCAL_SIMULATOR = {
+  name: "local-simulator",
+  platform: "ios",
+  kind: "simulator",
+  address: `127.0.0.1:${GADGET_PORT}`,
+  label: "booted Simulator",
+  local: true,
+};
+const ANDROID_TARGET = "com.android.settings";
+const SUITES = "./tests/integration/suites/";
+const CLI_CHECKS = ["load-error", "aborted-run", "reporting"];
+const RUNTIMES = ["qjs", "v8"];
+
+class UsageError extends Error {}
+
+function withPort(where, key, address, defaultPort) {
+  const match = /^[^\s:/]+(?::(\d{1,5}))?$/.exec(address);
+  if (!match || (match[1] && !(Number(match[1]) > 0 && Number(match[1]) < 65536))) {
+    throw new UsageError(`${where}: '${key}' must be <host> or <host>:<port>, not '${address}'`);
+  }
+  return match[1] ? address : `${address}:${defaultPort}`;
+}
+
+// Not a YAML parser: one `<name>: { <key>: <value>, ... }` per line is all the file of frooky uses.
+function parseDeviceConfig(text) {
+  const devices = [];
+  text.split("\n").forEach((rawLine, index) => {
+    const line = rawLine.replace(/(^|\s)#.*$/, "").trim();
+    if (line === "") {
+      return;
+    }
+    const where = `${CONFIG_NAME}:${index + 1}`;
+    const match = /^["']?([^"':{}]+)["']?\s*:\s*\{(.*)\}$/.exec(line);
+    if (!match) {
+      throw new UsageError(`${where}: expected \`<name>: { gadget: <host> }\` or \`<name>: { adb: <host>, serial: <serial> }\` on one line`);
+    }
+    const entry = {};
+    for (const pair of match[2].split(",").filter((part) => part.trim() !== "")) {
+      const [key, value] = pair.split(/:(.*)/s).map((part) => part?.trim().replace(/^["'](.*)["']$/, "$1"));
+      if (!(key in CONFIG_KEYS)) {
+        throw new UsageError(`${where}: unknown key '${key}' (allowed: ${Object.keys(CONFIG_KEYS).join(", ")})`);
+      }
+      if (CONFIG_KEYS[key] === "boolean" && value !== "true" && value !== "false") {
+        throw new UsageError(`${where}: '${key}' must be true or false`);
+      }
+      if (!value) {
+        throw new UsageError(`${where}: '${key}' has no value`);
+      }
+      entry[key] = CONFIG_KEYS[key] === "boolean" ? value === "true" : value;
+    }
+    if ("gadget" in entry === "adb" in entry) {
+      throw new UsageError(`${where}: needs either 'gadget' or 'adb'`);
+    }
+    const name = match[1].trim();
+    if ("gadget" in entry) {
+      if ("serial" in entry) {
+        throw new UsageError(`${where}: 'serial' only applies to 'adb'`);
+      }
+      const address = withPort(where, "gadget", entry.gadget, GADGET_PORT);
+      devices.push({ name, platform: "ios", kind: entry.simulator ? "simulator" : "device", address, label: `Gadget at ${address}` });
+    } else {
+      if ("simulator" in entry) {
+        throw new UsageError(`${where}: 'simulator' only applies to 'gadget'`);
+      }
+      if (!entry.serial) {
+        throw new UsageError(`${where}: 'adb' needs the 'serial' of the device`);
+      }
+      const address = withPort(where, "adb", entry.adb, ADB_PORT);
+      const kind = entry.serial.startsWith("emulator-") ? "emulator" : "device";
+      devices.push({ name, platform: "android", kind, address, serial: entry.serial, label: `${entry.serial} at adb server ${address}` });
+    }
+  });
+  return devices;
+}
+
+async function loadDevices() {
+  const text = await readFile(path.join(root, CONFIG_NAME), "utf8").catch(() => null);
+  if (text === null) {
+    throw new UsageError(`No ${CONFIG_NAME}: copy ${CONFIG_NAME}.example and put in your addresses`);
+  }
+  return parseDeviceConfig(text);
+}
+
+function portOpen(address) {
+  const [host, port] = address.split(":");
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port: Number(port), timeout: REACHABLE_TIMEOUT_MS });
+    const done = (open) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+  });
+}
+
+function run(command, env = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(command[0], command.slice(1), { cwd: root, stdio: "inherit", env: { ...process.env, ...env } });
+    child.on("error", () => resolve(1));
+    child.on("close", (code) => resolve(code ?? 1));
+  });
+}
+
+function capture(command, env = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(command[0], command.slice(1), { cwd: root, env: { ...process.env, ...env } });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.on("error", () => resolve(""));
+    child.on("close", () => resolve(output));
+  });
+}
+
+async function waitForPort(address, open, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await portOpen(address)) === open) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+
+function untestedReason(device) {
+  return device.platform === "ios" && device.kind === "device" ? "the iOS target app has no build for devices" : null;
+}
+
+function deviceEnv(device) {
+  // adb and frida both read it, and frida uses one adb server per process.
+  return device.platform === "android" ? { ADB_SERVER_SOCKET: `tcp:${device.address}` } : {};
+}
+
+function targetArgs(device) {
+  return device.platform === "android" ? ["-D", device.serial, "-f", ANDROID_TARGET] : ["-H", device.address, "-n", "Gadget"];
+}
+
+function webDriverAgentUrl(device) {
+  return `http://${device.address.split(":")[0]}:${WDA_PORT}`;
+}
+
+async function unreachableReason(device, { appium, noRestart } = {}) {
+  if (device.platform === "android") {
+    if (!(await portOpen(device.address))) {
+      return "no adb server answers";
+    }
+    const state = (await capture(["adb", "-s", device.serial, "get-state"], deviceEnv(device))).trim();
+    return state === "device" ? null : `the adb server has no device ${device.serial}`;
+  }
+  if (noRestart) {
+    return (await portOpen(device.address)) ? null : "no Frida Gadget answers: open the app in the Simulator";
+  }
+  if (device.local || appium) {
+    return null;
+  }
+  return (await portOpen(webDriverAgentUrl(device).replace("http://", ""))) ? null : `no WebDriverAgent answers at ${webDriverAgentUrl(device)}`;
+}
+
+async function webDriver(baseUrl, method, pathname, body) {
+  const response = await fetch(baseUrl + pathname, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(WEBDRIVER_TIMEOUT_MS),
+  });
+  const answer = await response.json();
+  if (!response.ok) {
+    throw new Error(answer?.value?.message ?? `HTTP ${response.status} from ${baseUrl}${pathname}`);
+  }
+  return answer.value;
+}
+
+// An Appium server starts and drives a WebDriverAgent of its own. Without one, the WebDriverAgent that runs on the
+// device takes the same commands under its own paths.
+async function openAppSession(device, appium) {
+  if (appium) {
+    const capabilities = { platformName: "iOS", "appium:automationName": "XCUITest", "appium:noReset": true, "appium:autoLaunch": false };
+    const { sessionId } = await webDriver(appium, "POST", "/session", { capabilities: { alwaysMatch: capabilities } });
+    const execute = (script, args) => webDriver(appium, "POST", `/session/${sessionId}/execute/sync`, { script, args });
+    return {
+      terminate: (bundleId) => execute("mobile: terminateApp", [{ bundleId }]),
+      activate: (bundleId) => execute("mobile: activateApp", [{ bundleId }]),
+      activeBundleId: async () => (await execute("mobile: activeAppInfo", [])).bundleId,
+      close: () => webDriver(appium, "DELETE", `/session/${sessionId}`),
+    };
+  }
+  const agent = webDriverAgentUrl(device);
+  const { sessionId } = await webDriver(agent, "POST", "/session", { capabilities: { alwaysMatch: { shouldWaitForQuiescence: false } } });
+  return {
+    terminate: (bundleId) => webDriver(agent, "POST", `/session/${sessionId}/wda/apps/terminate`, { bundleId }),
+    activate: (bundleId) => webDriver(agent, "POST", `/session/${sessionId}/wda/apps/activate`, { bundleId }),
+    activeBundleId: async () => (await webDriver(agent, "GET", "/wda/activeAppInfo")).bundleId,
+    close: () => webDriver(agent, "DELETE", `/session/${sessionId}`),
+  };
+}
+
+async function restartIosApp(device, { appium }) {
+  if (device.local) {
+    if ((await run(["xcrun", "simctl", "launch", "--terminate-running-process", "booted", IOS_APP])) !== 0) {
+      throw new Error(`${IOS_APP} did not launch in the booted Simulator (\`make build GADGET=1 install\` in tests/target-apps/ios/)`);
+    }
+  } else {
+    const session = await openAppSession(device, appium);
+    try {
+      await session.terminate(IOS_APP).catch(() => {});
+      if (!(await waitForPort(device.address, false, GADGET_CLOSE_TIMEOUT_MS))) {
+        // Every app with Frida Gadget listens on the same port, e.g. a target app of frooky.
+        const active = await session.activeBundleId();
+        if (active && active !== IOS_APP && active !== SPRINGBOARD) {
+          console.log(`Closing ${active}, which holds the port of Frida Gadget`);
+          await session.terminate(active);
+        }
+        if (!(await waitForPort(device.address, false, GADGET_CLOSE_TIMEOUT_MS))) {
+          throw new Error(`The port of Frida Gadget at ${device.address} stays open: close the app that holds it`);
+        }
+      }
+      await session.activate(IOS_APP);
+    } finally {
+      await session.close().catch(() => {});
+    }
+  }
+  if (!(await waitForPort(device.address, true, GADGET_OPEN_TIMEOUT_MS))) {
+    throw new Error(`${IOS_APP} does not listen at ${device.address}: is it installed, and built with GADGET=1 (tests/target-apps/ios/)?`);
+  }
+}
+
+function hasOption(args, ...names) {
+  return args.some((arg) => names.includes(arg) || names.some((name) => name.startsWith("--") && arg.startsWith(`${name}=`)));
+}
+
+function hasPaths(args) {
+  return args.some((arg) => /\.test\.ts$|^\.{0,2}\//.test(arg));
+}
+
+async function testDevice(device, options) {
+  const { cli, fridaTestArgs, noRestart } = options;
+  const reason = await unreachableReason(device, options);
+  if (reason) {
+    console.error(`Not reachable: ${reason}`);
+    return [{ what: "reachable", ok: false }];
+  }
+  const env = deviceEnv(device);
+  const paths = hasPaths(fridaTestArgs) ? [] : [SUITES];
+  const runtimes = hasOption(fridaTestArgs, "--runtime") ? [null] : RUNTIMES;
+  const results = [];
+  for (const runtime of runtimes) {
+    const what = runtime ? `suites (${runtime})` : "suites";
+    // A fresh app for every run: the one before may have left hooks, or have crashed the app.
+    if (device.platform === "ios" && !noRestart) {
+      try {
+        await restartIosApp(device, options);
+      } catch (error) {
+        console.error(`Cannot restart the app: ${error.message}`);
+        results.push({ what, ok: false });
+        continue;
+      }
+    }
+    const runtimeArgs = runtime ? ["--runtime", runtime] : [];
+    const code = await run([process.execPath, "bin/frida-test.js", ...targetArgs(device), ...runtimeArgs, ...fridaTestArgs, ...paths], env);
+    results.push({ what, ok: code === 0 });
+  }
+  if (cli && device.platform === "android") {
+    for (const check of CLI_CHECKS) {
+      const code = await run([process.execPath, `tests/integration/cli/${check}.mjs`, ...targetArgs(device)], env);
+      results.push({ what: `CLI check ${check}`, ok: code === 0 });
+    }
+  }
+  return results;
+}
+
+function parseArguments(argv) {
+  const separator = argv.indexOf("--");
+  const own = separator === -1 ? argv : argv.slice(0, separator);
+  const options = { command: null, names: [], all: false, cli: false, help: false, localSimulator: false, noRestart: false, appium: null };
+  options.fridaTestArgs = separator === -1 ? [] : argv.slice(separator + 1);
+  for (let i = 0; i < own.length; i++) {
+    const arg = own[i];
+    if (arg === "-h" || arg === "--help") {
+      options.help = true;
+    } else if (arg === "-a" || arg === "--all") {
+      options.all = true;
+    } else if (arg === "--cli") {
+      options.cli = true;
+    } else if (arg === "--local-simulator") {
+      options.localSimulator = true;
+    } else if (arg === "--no-restart") {
+      options.noRestart = true;
+    } else if (arg === "--appium") {
+      if (!/^https?:\/\//.test(own[i + 1] ?? "")) {
+        throw new UsageError("--appium needs the URL of an Appium server, e.g. http://192.0.2.20:4723");
+      }
+      options.appium = own[++i].replace(/\/$/, "");
+    } else if (arg === "-d" || arg === "--device") {
+      if (own[i + 1] === undefined) {
+        throw new UsageError(`${arg} needs the name of a device`);
+      }
+      options.names.push(own[++i]);
+    } else if (!arg.startsWith("-") && options.command === null) {
+      options.command = arg;
+    } else {
+      throw new UsageError(`Unknown argument: ${arg}`);
+    }
+  }
+  return options;
+}
+
+function selectDevices(devices, { names, all }) {
+  const unknown = names.filter((name) => !devices.some((device) => device.name === name));
+  if (unknown.length > 0) {
+    throw new UsageError(`No device ${unknown.join(", ")} in ${CONFIG_NAME} (it has: ${devices.map((device) => device.name).join(", ")})`);
+  }
+  const untested = devices.filter((device) => names.includes(device.name) && untestedReason(device));
+  if (untested.length > 0) {
+    throw new UsageError(`${untested.map((device) => device.name).join(", ")}: ${untestedReason(untested[0])}`);
+  }
+  if (!all && names.length === 0) {
+    throw new UsageError("Select devices with -d <name>, -a or --local-simulator");
+  }
+  return devices.filter((device) => !untestedReason(device) && (all || names.includes(device.name)));
+}
+
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  if (options.help || options.command === null) {
+    console.log(usage);
+    return;
+  }
+  const devices = options.localSimulator ? [] : await loadDevices();
+
+  if (options.command === "list") {
+    const reasons = await Promise.all(devices.map((device) => untestedReason(device) ?? unreachableReason(device, options)));
+    devices.forEach((device, index) => {
+      const state = untestedReason(device) ? `not tested (${reasons[index]})` : reasons[index] ? `offline (${reasons[index]})` : "ready";
+      console.log(`${device.name.padEnd(16)} ${`${device.platform} ${device.kind}`.padEnd(18)} ${device.label.padEnd(48)} ${state}`);
+    });
+    return;
+  }
+  if (options.command !== "test") {
+    throw new UsageError(`Unknown command: ${options.command}`);
+  }
+
+  const selected = options.localSimulator ? [LOCAL_SIMULATOR] : selectDevices(devices, options);
+  const skipped = devices.filter(untestedReason);
+  if (options.all && skipped.length > 0) {
+    console.log(`Not tested: ${skipped.map((device) => `${device.name} (${untestedReason(device)})`).join(", ")}`);
+  }
+  if (selected.length === 0) {
+    throw new UsageError(`${CONFIG_NAME} has no device that can be tested`);
+  }
+  if ((await run(["npx", "tsc", "-b"])) !== 0) {
+    process.exitCode = 1;
+    return;
+  }
+  // One after the other: runs on devices of one adb server spawn the same target, and the output stays readable.
+  const summary = [];
+  for (const device of selected) {
+    console.log(`\n===== ${device.name} (${device.platform} ${device.kind}, ${device.label}) =====`);
+    for (const result of await testDevice(device, options)) {
+      summary.push({ device: device.name, ...result });
+    }
+  }
+  console.log("\n===== Summary =====");
+  for (const { device, what, ok } of summary) {
+    console.log(`${ok ? "passed" : "FAILED"}  ${device}: ${what}`);
+  }
+  process.exitCode = summary.every((result) => result.ok) ? 0 : 1;
+}
+
+main().catch((error) => {
+  if (!(error instanceof UsageError)) {
+    throw error;
+  }
+  console.error(`${error.message}\n${usage}`);
+  process.exitCode = 2;
+});

@@ -1,7 +1,8 @@
 name: Test iOS Simulator
 
-# frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator, on QuickJS and V8. Suites that
-# need Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
+# frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator, on QuickJS and V8. The app has
+# Frida Gadget (GADGET=1 of tests/target-apps/ios/Makefile), like the one of a developer's own Simulator, so the tests
+# take the same way to it here and there. Suites that need Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
 # Simulator's apps can't be, so they run on Android only (test-android.yml). Also a gate of publish.yml.
 on:
   workflow_call:
@@ -21,6 +22,7 @@ on:
       - tsconfig*.json
       - .github/workflows/test-ios.yml
       - .github/actions/setup-node/**
+      - scripts/devices.mjs
       - .github/scripts/ios/**
       - .github/scripts/summarize-test-results.mjs
       - "!**/*.md"
@@ -43,7 +45,7 @@ env:
 
 jobs:
   # The target app is built into the cache; macOS runners are scarce, so a Linux job looks it up first and the build only
-  # runs when tests/target-apps/ios/ or this workflow changed. Every job that saves or restores the app runs on an Avrea
+  # runs when tests/target-apps/ios/, this workflow or a dependency (the frida version decides the Gadget) changed. Every job that saves or restores the app runs on an Avrea
   # runner: there actions/cache uses Avrea's cache, which GitHub-hosted runners don't see.
   look-up-target-app-ios:
     name: Look up cached iOS target app
@@ -61,7 +63,7 @@ jobs:
 
       - name: Compute cache key
         id: key
-        run: echo "key=target-app-ios-${{ hashFiles('tests/target-apps/ios/**', '.github/workflows/test-ios.yml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=target-app-ios-${{ hashFiles('tests/target-apps/ios/**', 'package-lock.json', '.github/workflows/test-ios.yml') }}" >> "$GITHUB_OUTPUT"
 
       # enableCrossOsArchive: the app is cached on macOS
       - name: Look up cached app
@@ -90,9 +92,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # the read-only token, for the GitHub API call that reads the SHA-256 of the Gadget it downloads
       - name: Build the target app
         working-directory: tests/target-apps/ios
-        run: make build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make build GADGET=1
 
       - name: Cache the target app
         uses: actions/cache/save@v6.1.0
@@ -128,7 +133,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # the current Node.js; test-android.yml runs the host on the minimum of `engines` in package.json
       - name: Setup Node.js
         uses: ./.github/actions/setup-node
 
@@ -148,14 +152,7 @@ jobs:
         working-directory: tests/target-apps/ios
         run: make install
 
-      # attaching to the simulator's app needs the developer tools' debugging rights of the _developer group (Frida
-      # >= 17.31.1: earlier releases since 17.15.0 crash the simulator's apps as they attach)
-      - name: Allow debugging
-        run: |
-          sudo DevToolsSecurity -enable
-          sudo dseditgroup -o edit -a "$(whoami)" -t user _developer
-
-      # launches the app in the booted simulator and attaches to its PID; frida-test aborts after 600 s (its -t)
+      # launches the app in the booted simulator and connects to its Gadget; frida-test aborts after 600 s (its -t)
       - name: Run tests
         timeout-minutes: 15
         run: npm run test:integration:suites:ios:simulator -- --runtime "${{ matrix.runtime }}" -o test-results.json

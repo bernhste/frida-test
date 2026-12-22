@@ -31,6 +31,10 @@ This runs `src/host/collector.ts` and `src/host/bundler.ts` (`frida-compile` + T
 
 ## 3. Running Against a Target
 
+### The Devices of `frida-test-devices.yaml`
+
+`node scripts/devices.mjs list` shows the devices of the gitignored `frida-test-devices.yaml` (format: `frida-test-devices.yaml.example`) and whether they are reachable. `node scripts/devices.mjs test -a` builds the host and runs the suites on each of them, on QuickJS and on V8; `-d <name>` selects one, `--cli` adds the CLI checks on Android, and what follows `--` goes to `frida-test`. An Android entry runs as `ADB_SERVER_SOCKET=tcp:<adb> frida-test -D <serial> -f com.android.settings`. An iOS Simulator entry runs as `frida-test -H <gadget>:27042 -n Gadget`, after the script restarted the target app (`org.frida-test.target`, or `$FRIDA_TEST_APP`) through the WebDriverAgent on port 8100 of that Mac; the app is the one of `tests/target-apps/ios/`, built there with `make build GADGET=1 GADGET_ADDRESS=0.0.0.0 && make install`. An iPhone entry is listed, but not tested: the target app has no build for devices.
+
 ### Devcontainer Host Bridge (`ADB_SERVER_SOCKET`)
 
 In the devcontainer, `adb` runs on the **host machine**, managed on the host via `.devcontainer/host-services.sh {status|start|stop|restart|check}` (run automatically with `start` on container startup, which checks host requirements and warns if `adb` or `socat` on Linux is missing). The container reaches it via:

@@ -147,3 +147,6 @@ frida-test-report.json
 .DS_Store
 # iOS Simulator target app (tests/target-apps/ios/Makefile)
 tests/target-apps/ios/build/
+
+# addresses of remote test devices for scripts/devices.mjs (see frida-test-devices.yaml.example)
+/frida-test-devices.yaml

@@ -1,0 +1,14 @@
+# Remote test devices for scripts/devices.mjs, in the format of frooky's frooky-devices.yaml, so one file serves both.
+# Copy this file to frida-test-devices.yaml (gitignored) and put in your addresses. The name of an entry is what `-d`
+# takes, e.g. `node scripts/devices.mjs test -d a16-arm64`. One entry per line.
+#
+#   adb:       address of the adb server (default port 5037) of an Android device with frida-server
+#   serial:    serial of the device on that adb server
+#   gadget:    address of a Mac whose iOS Simulator has the target app of tests/target-apps/ios/, built with GADGET=1
+#              GADGET_ADDRESS=0.0.0.0 (Gadget on port 27042), and a WebDriverAgent on port 8100, which restarts the app
+#   simulator: true for an iOS Simulator; a gadget entry without it is an iPhone, which is listed, but not tested
+
+iphone: { gadget: 192.0.2.10 }
+ios-simulator: { gadget: 192.0.2.20, simulator: true }
+a16-arm64: { adb: 192.0.2.20, serial: emulator-5554 }
+a15-arm64: { adb: 192.0.2.20, serial: emulator-5556 }
