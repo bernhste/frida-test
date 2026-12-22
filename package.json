@@ -58,27 +58,27 @@
   },
   "dependencies": {
     "chalk": "^6.0.1",
-    "frida": "^17.31.1",
+    "frida": "^17.32.1",
     "frida-compile": "^19.1.0"
   },
   "devDependencies": {
     "@jest/globals": "^30.5.2",
-    "@swc/core": "^1.16.30",
+    "@swc/core": "^1.16.32",
     "@swc/jest": "^0.2.39",
-    "@types/frida-gum": "^19.14.0",
-    "@types/node": "^26.6.11",
+    "@types/frida-gum": "^19.15.0",
+    "@types/node": "^26.6.12",
     "frida-java-bridge": "^7.1.0",
     "jest": "^30.5.2",
-    "rimraf": "^6.1.4",
-    "typescript": "^7.0.2"
+    "rimraf": "^6.1.6",
+    "typescript": "^7.1.2"
   },
   "overrides": {
-    "glob": "^14.0.7",
-    "minimatch": "^11.0.10"
+    "glob": "^15.0.9",
+    "minimatch": "^11.0.21"
   },
   "allowScripts": {
     "@parcel/watcher": false,
     "@swc/core": false,
-    "frida@17.31.1": true
+    "frida@17.32.1": true
   }
 }
