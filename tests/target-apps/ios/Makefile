@@ -37,19 +37,20 @@ GADGET_DYLIB := $(GADGET_DIR)/FridaGadget.dylib
 ENTITLEMENTS := $(BUILD_DIR)/app.entitlements
 
 ifeq ($(PLATFORM),simulator)
-  APP_SRC     := $(DERIVED_DATA)/Build/Products/Debug-iphonesimulator/$(SCHEME).app
-  APP_DST     := $(DIST_DIR)/frida-test-target.app
-  DESTINATION := generic/platform=iOS Simulator
-  SIGNING     := CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+  APP_SRC      := $(DERIVED_DATA)/Build/Products/Debug-iphonesimulator/$(SCHEME).app
+  APP_DST      := $(DIST_DIR)/frida-test-target.app
+  DESTINATION  := generic/platform=iOS Simulator
+  SIGNING      := CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+  CODE_SIGNING := optional
   # ad hoc: the Simulator doesn't load an unsigned dylib into the app
-  IDENTITY    := -
+  IDENTITY     := -
 else
-  APP_SRC     := $(DERIVED_DATA)/Build/Products/Debug-iphoneos/$(SCHEME).app
-  APP_DST     := $(DIST_DIR)/frida-test-target-device.app
-  DESTINATION := generic/platform=iOS
-  SIGNING     := -allowProvisioningUpdates CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" DEVELOPMENT_TEAM="$(TEAM_ID)"
-  # the certificate of the team by its hash: a Mac can have Apple Development certificates of several teams
-  IDENTITY    := $(or $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.* \([0-9A-F]\{40\}\) "Apple Development: .*($(TEAM_ID))".*/\1/p' | head -1),Apple Development)
+  APP_SRC      := $(DERIVED_DATA)/Build/Products/Debug-iphoneos/$(SCHEME).app
+  APP_DST      := $(DIST_DIR)/frida-test-target-device.app
+  DESTINATION  := generic/platform=iOS
+  SIGNING      := -allowProvisioningUpdates CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" DEVELOPMENT_TEAM="$(TEAM_ID)"
+  # On a non-jailbroken iPhone without a debugger, code_signing=optional triggers an unserviced brk #1337 in FridaGadget's dyld initializer.
+  CODE_SIGNING := required
 endif
 
 .PHONY: build install uninstall clean
@@ -95,15 +96,20 @@ ifeq ($(GADGET),1)
 	mkdir -p "$(APP_DST)/Frameworks"
 	cp "$(GADGET_DYLIB)" "$(APP_DST)/Frameworks/FridaGadget.dylib"
 # In the root of the app, where Gadget looks after Frameworks/: installd rejects files in Frameworks/ that are not code.
-	printf '{\n  "interaction": { "type": "listen", "address": "%s", "port": %s, "on_load": "resume" },\n  "code_signing": "optional"\n}\n' \
-		"$(GADGET_ADDRESS)" "$(GADGET_PORT)" > "$(APP_DST)/FridaGadget.config"
-# The app changed after Xcode signed it: sign the Gadget, and the app again with the entitlements Xcode gave it.
-	find "$(APP_DST)" -name '*.dylib' -exec codesign --force --sign "$(IDENTITY)" --timestamp=none {} +
+	printf '{\n  "interaction": { "type": "listen", "address": "%s", "port": %s, "on_load": "resume" },\n  "code_signing": "%s"\n}\n' \
+		"$(GADGET_ADDRESS)" "$(GADGET_PORT)" "$(CODE_SIGNING)" > "$(APP_DST)/FridaGadget.config"
+# The app changed after Xcode signed it: sign the Gadget, and the app again with the exact identity and entitlements Xcode gave it.
 ifeq ($(PLATFORM),device)
-	codesign -d --entitlements - --xml "$(APP_SRC)" > "$(ENTITLEMENTS)"
-	codesign --force --sign "$(IDENTITY)" --timestamp=none --entitlements "$(ENTITLEMENTS)" "$(APP_DST)"
+	cert_dir="$$(mktemp -d)" && trap 'rm -rf "$$cert_dir"' EXIT && \
+		codesign -d --extract-certificates="$$cert_dir/cert-" "$(APP_SRC)" 2>/dev/null && \
+		identity="$$(openssl x509 -inform DER -in "$$cert_dir/cert-0" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')" && \
+		[ -n "$$identity" ] && \
+		find "$(APP_DST)" -name '*.dylib' -exec codesign --force --sign "$$identity" --timestamp=none {} + && \
+		codesign -d --entitlements - --xml "$(APP_SRC)" > "$(ENTITLEMENTS)" && \
+		codesign --force --sign "$$identity" --timestamp=none --entitlements "$(ENTITLEMENTS)" "$(APP_DST)"
 	codesign --verify --deep --strict "$(APP_DST)"
 else
+	find "$(APP_DST)" -name '*.dylib' -exec codesign --force --sign "$(IDENTITY)" --timestamp=none {} +
 	codesign --force --sign "$(IDENTITY)" --timestamp=none "$(APP_DST)"
 endif
 	@echo "Frida Gadget listens on $(GADGET_ADDRESS):$(GADGET_PORT)"
