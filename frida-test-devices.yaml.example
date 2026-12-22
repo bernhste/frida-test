@@ -4,9 +4,10 @@
 #
 #   adb:       address of the adb server (default port 5037) of an Android device with frida-server
 #   serial:    serial of the device on that adb server
-#   gadget:    address of a Mac whose iOS Simulator has the target app of tests/target-apps/ios/, built with GADGET=1
-#              GADGET_ADDRESS=0.0.0.0 (Gadget on port 27042), and a WebDriverAgent on port 8100, which restarts the app
-#   simulator: true for an iOS Simulator; a gadget entry without it is an iPhone, which is listed, but not tested
+#   gadget:    address of an iPhone, or of the Mac of an iOS Simulator, with the target app of tests/target-apps/ios/
+#              built with GADGET=1 GADGET_ADDRESS=0.0.0.0 (Gadget on port 27042), and a WebDriverAgent on port 8100,
+#              which restarts the app
+#   simulator: true for an iOS Simulator
 
 iphone: { gadget: 192.0.2.10 }
 ios-simulator: { gadget: 192.0.2.20, simulator: true }

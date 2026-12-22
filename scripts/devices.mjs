@@ -9,17 +9,18 @@ const usage = `
   Usage: node scripts/devices.mjs <command> [options] [-- <frida-test options>]
 
   Runs the integration tests on the devices of frida-test-devices.yaml (see frida-test-devices.yaml.example), which
-  has the format of frooky's frooky-devices.yaml. An Android device needs frida-server. An iOS Simulator needs the
-  target app of tests/target-apps/ios/ built with GADGET=1: it is restarted through the WebDriverAgent on port 8100 of
-  the entry's host. iPhones are listed, but not tested: the target app has no build for devices.
+  has the format of frooky's frooky-devices.yaml. An Android device needs frida-server. An iOS Simulator or iPhone
+  needs the target app of tests/target-apps/ios/ built with GADGET=1: it is restarted through the WebDriverAgent on
+  port 8100 of the entry's host. An iPhone runs the suites on QuickJS only: without a jailbreak, V8 can't run there.
 
   Commands:
     list                            Show the devices and whether they are reachable
-    test                            Run the agent suites on the selected devices, on QuickJS and on V8
+    test                            Run the agent suites on the selected devices, on QuickJS and on V8 (--runtime
+                                    after \`--\` for one of them)
 
   Options:
     -d, --device <name>             A device of frida-test-devices.yaml; can be given several times
-    -a, --all                       All devices that can be tested
+    -a, --all                       All devices
     --cli                           Also run the CLI checks (Android only: they spawn and kill their target)
     --local-simulator               The booted iOS Simulator of this Mac instead of a device of the file
     --appium <url>                  Restart the iOS app through this Appium server instead of the WebDriverAgent
@@ -167,8 +168,9 @@ async function waitForPort(address, open, timeoutMs) {
   return false;
 }
 
-function untestedReason(device) {
-  return device.platform === "ios" && device.kind === "device" ? "the iOS target app has no build for devices" : null;
+function runtimesOf(device) {
+  // V8 needs to write code at run time, which iOS only allows in the Simulator and on a jailbroken iPhone.
+  return device.platform === "ios" && device.kind === "device" ? ["qjs"] : RUNTIMES;
 }
 
 function deviceEnv(device) {
@@ -193,7 +195,7 @@ async function unreachableReason(device, { appium, noRestart } = {}) {
     return state === "device" ? null : `the adb server has no device ${device.serial}`;
   }
   if (noRestart) {
-    return (await portOpen(device.address)) ? null : "no Frida Gadget answers: open the app in the Simulator";
+    return (await portOpen(device.address)) ? null : "no Frida Gadget answers: open the app";
   }
   if (device.local || appium) {
     return null;
@@ -242,7 +244,7 @@ async function openAppSession(device, appium) {
 async function restartIosApp(device, { appium }) {
   if (device.local) {
     if ((await run(["xcrun", "simctl", "launch", "--terminate-running-process", "booted", IOS_APP])) !== 0) {
-      throw new Error(`${IOS_APP} did not launch in the booted Simulator (\`make build GADGET=1 install\` in tests/target-apps/ios/)`);
+      throw new Error(`${IOS_APP} did not launch in the booted Simulator (\`make build GADGET=1 && make install\` in tests/target-apps/ios/)`);
     }
   } else {
     const session = await openAppSession(device, appium);
@@ -286,7 +288,7 @@ async function testDevice(device, options) {
   }
   const env = deviceEnv(device);
   const paths = hasPaths(fridaTestArgs) ? [] : [SUITES];
-  const runtimes = hasOption(fridaTestArgs, "--runtime") ? [null] : RUNTIMES;
+  const runtimes = hasOption(fridaTestArgs, "--runtime") ? [null] : runtimesOf(device);
   const results = [];
   for (const runtime of runtimes) {
     const what = runtime ? `suites (${runtime})` : "suites";
@@ -354,14 +356,10 @@ function selectDevices(devices, { names, all }) {
   if (unknown.length > 0) {
     throw new UsageError(`No device ${unknown.join(", ")} in ${CONFIG_NAME} (it has: ${devices.map((device) => device.name).join(", ")})`);
   }
-  const untested = devices.filter((device) => names.includes(device.name) && untestedReason(device));
-  if (untested.length > 0) {
-    throw new UsageError(`${untested.map((device) => device.name).join(", ")}: ${untestedReason(untested[0])}`);
-  }
   if (!all && names.length === 0) {
     throw new UsageError("Select devices with -d <name>, -a or --local-simulator");
   }
-  return devices.filter((device) => !untestedReason(device) && (all || names.includes(device.name)));
+  return devices.filter((device) => all || names.includes(device.name));
 }
 
 async function main() {
@@ -373,9 +371,9 @@ async function main() {
   const devices = options.localSimulator ? [] : await loadDevices();
 
   if (options.command === "list") {
-    const reasons = await Promise.all(devices.map((device) => untestedReason(device) ?? unreachableReason(device, options)));
+    const reasons = await Promise.all(devices.map((device) => unreachableReason(device, options)));
     devices.forEach((device, index) => {
-      const state = untestedReason(device) ? `not tested (${reasons[index]})` : reasons[index] ? `offline (${reasons[index]})` : "ready";
+      const state = reasons[index] ? `offline (${reasons[index]})` : "ready";
       console.log(`${device.name.padEnd(16)} ${`${device.platform} ${device.kind}`.padEnd(18)} ${device.label.padEnd(48)} ${state}`);
     });
     return;
@@ -385,12 +383,8 @@ async function main() {
   }
 
   const selected = options.localSimulator ? [LOCAL_SIMULATOR] : selectDevices(devices, options);
-  const skipped = devices.filter(untestedReason);
-  if (options.all && skipped.length > 0) {
-    console.log(`Not tested: ${skipped.map((device) => `${device.name} (${untestedReason(device)})`).join(", ")}`);
-  }
   if (selected.length === 0) {
-    throw new UsageError(`${CONFIG_NAME} has no device that can be tested`);
+    throw new UsageError(`${CONFIG_NAME} has no device`);
   }
   if ((await run(["npx", "tsc", "-b"])) !== 0) {
     process.exitCode = 1;

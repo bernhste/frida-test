@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Downloads the Frida Gadget for the iOS Simulator of the frida version in package-lock.json and prints its path.
+"""Helpers of the Makefile that need more than a shell.
 
-Usage: stage_gadget.py <out_dir> [<frida_version>]
+Usage: stage_gadget.py <out_dir> <simulator|device> [<frida_version>]
+       stage_gadget.py --connected-iphone
 
-The download is checked against the SHA-256 GitHub computed when the asset was uploaded. Set GITHUB_TOKEN where the
-GitHub API is rate limited, e.g. on a CI runner.
+The first form downloads the Frida Gadget of the frida version in package-lock.json and prints its path. The download
+is checked against the SHA-256 GitHub computed when the asset was uploaded. Set GITHUB_TOKEN where the GitHub API is
+rate limited, e.g. on a CI runner. The second form prints the UDID of the connected iPhone.
 """
 
 from __future__ import annotations
@@ -14,13 +16,16 @@ import json
 import lzma
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE_API = "https://api.github.com/repos/frida/frida/releases/tags/{version}"
 RELEASE_URL = "https://github.com/frida/frida/releases/download/{version}/{asset}"
+GADGET_VARIANTS = {"simulator": "ios-simulator-universal", "device": "ios-universal"}
 
 
 def locked_frida_version() -> str:
@@ -40,15 +45,13 @@ def published_sha256(version: str, asset: str) -> str:
     sys.exit(f"The release {version} of Frida has no SHA-256 of {asset}")
 
 
-def main() -> None:
-    if len(sys.argv) not in (2, 3):
-        sys.exit(__doc__)
-    out_dir = Path(sys.argv[1])
-    version = sys.argv[2] if len(sys.argv) == 3 and sys.argv[2] else locked_frida_version()
+def stage_gadget(out_dir: Path, platform: str, version: str) -> Path:
+    if platform not in GADGET_VARIANTS:
+        sys.exit(f"Unknown platform {platform!r}, expected simulator or device")
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         sys.exit(f"Invalid Frida version {version!r}, expected e.g. 17.31.1")
 
-    asset = f"frida-gadget-{version}-ios-simulator-universal.dylib.xz"
+    asset = f"frida-gadget-{version}-{GADGET_VARIANTS[platform]}.dylib.xz"
     dylib = out_dir / asset.removesuffix(".xz")
     if not dylib.is_file():
         print(f"Downloading {asset}", file=sys.stderr, flush=True)
@@ -62,7 +65,34 @@ def main() -> None:
         partial = dylib.with_suffix(".tmp")
         partial.write_bytes(lzma.decompress(compressed))
         partial.replace(dylib)
-    print(dylib)
+    return dylib
+
+
+def connected_iphone() -> str:
+    with tempfile.TemporaryDirectory(prefix="frida-test-devicectl-") as tmp_dir:
+        devices_json = Path(tmp_dir) / "devices.json"
+        subprocess.run(["xcrun", "devicectl", "list", "devices", "--json-output", str(devices_json)], check=True, stdout=subprocess.DEVNULL)
+        devices = json.loads(devices_json.read_text(encoding="utf-8")).get("result", {}).get("devices", [])
+    for device in devices:
+        hardware = device.get("hardwareProperties", {})
+        connection = device.get("connectionProperties", {})
+        # devicectl also lists devices it has seen before
+        if connection.get("tunnelState") == "unavailable" and not connection.get("transportType"):
+            continue
+        if hardware.get("platform") in ("iOS", "iPadOS") and hardware.get("udid"):
+            return hardware["udid"]
+    sys.exit("No connected iPhone found: connect one, or pass DEVICE_UDID=<udid>")
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    if args == ["--connected-iphone"]:
+        print(connected_iphone())
+    elif len(args) in (2, 3):
+        version = args[2] if len(args) == 3 and args[2] else locked_frida_version()
+        print(stage_gadget(Path(args[0]), args[1], version))
+    else:
+        sys.exit(__doc__)
 
 
 if __name__ == "__main__":
