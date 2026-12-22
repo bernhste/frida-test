@@ -30,7 +30,7 @@ export function getProjectRoot(): string {
   return findPackageRoot(startDir) ?? startDir;
 }
 
-function getPackageRoot(): string {
+export function getPackageRoot(): string {
   const startDir = path.dirname(fileURLToPath(import.meta.url));
   const root = findPackageRoot(startDir);
   if (!root) {

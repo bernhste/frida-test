@@ -3,10 +3,10 @@
 Full page: [Running Tests](https://github.com/bernhste/frida-test/blob/main/docs/cli.md). `npx frida-test --help` prints all options.
 
 ```sh
-frida-test [options] <dir...>
+frida-test [options] <path...>
 ```
 
-Every `*.test.ts` file below the directories is collected, also in subdirectories.
+A path is a directory, of which every `*.test.ts` file is collected, also in subdirectories, or one `*.test.ts` file.
 
 ## Device and Target
 
@@ -36,19 +36,19 @@ FRIDA_DEVICE=emulator-5554 frida-test -f org.owasp.mastestapp ./tests/android
 
 ## Options for a Test Run
 
-| Option                | Use                                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------- |
-| `-g <regex>`          | Run only the tests whose full name matches, the others are reported as skipped                       |
-| `--reporter failures` | Print only what failed and the summary. Also `FRIDA_TEST_REPORTER=failures`                          |
-| `-o <path>`           | Write the JSON report                                                                                |
-| `--isolate`           | Run each test file in a freshly spawned target, killed afterwards (needs `-f`)                       |
-| `--pause`             | Keep the spawned target paused until a test calls `fridaTest.resume()` (needs `-f`)                  |
-| `--runtime <qjs\|v8>` | The JavaScript runtime of the agent (default: QuickJS)                                               |
-| `-d <s>`              | Wait this many whole seconds before the tests start                                                  |
-| `-t <s>`              | Abort the run after this many seconds (default: `600`)                                               |
-| `--kill-on-exit`      | Kill the spawned target when the run is over                                                         |
-| `-w`                  | Watch mode: re-run on changes in the same process. Runs until stopped, so not for a run you wait for |
-| `-k`                  | Keep the compiled agent in `.frida-test-cache/` to inspect it                                        |
+| Option                | Use                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-g <regex>`          | Run only the tests whose full name matches, the others are reported as skipped                          |
+| `--reporter failures` | Print only what failed and the summary. Also `FRIDA_TEST_REPORTER=failures`                             |
+| `-o <path>`           | Write the JSON report                                                                                   |
+| `--isolate`           | Run each test file in a freshly spawned target, killed afterwards (needs `-f`)                          |
+| `--pause`             | Keep the spawned target paused until a test calls `fridaTest.resume()` (needs `-f`)                     |
+| `--runtime <qjs\|v8>` | The JavaScript runtime of the agent (default: QuickJS)                                                  |
+| `-d <s>`              | Wait this many seconds (e.g. `0.5`) before the tests start. A last resort: prefer a wait in `beforeAll` |
+| `-t <s>`              | Abort the run after this many seconds (default: `600`)                                                  |
+| `--kill-on-exit`      | Kill the spawned target when the run is over                                                            |
+| `-w`                  | Watch mode: re-run on changes in the same process. Runs until stopped, so not for a run you wait for    |
+| `-k`                  | Keep the compiled agent in `.frida-test-cache/` to inspect it                                           |
 
 ## Isolating Test Files
 
@@ -63,4 +63,4 @@ By default all files run in one agent in one process: a file that throws while i
 
 ## Compiling Only
 
-`frida-test-compile <dir...> -o agent.js` writes the agent without running it. `fridaTest.resume()` never resolves in an agent that another host loads.
+`frida-test-compile <path...> -o agent.js` writes the agent without running it. `fridaTest.resume()` never resolves in an agent that another host loads.

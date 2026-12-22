@@ -19,10 +19,13 @@ import { failedFileSummary, mergeRunSummaries } from "./run-summary.js";
 import { escapeControlChars } from "./sanitize.js";
 import { TestRunner, type TestRunnerOptions } from "./runner.js";
 import { resolveTarget, type SpawnSettings, type Target, type TargetDef } from "./target.js";
+import { fridaTestVersion } from "./version.js";
 import { startWatchLoop } from "./watch.js";
 
 const usage = `
-  Usage: frida-test [options] <src_path>...
+  Usage: frida-test [options] <path>...
+
+  <path> is a directory, of which every *.test.ts file below it runs, or a *.test.ts file.
 
   Device, target and session options work as in frida's CLI (frida-tools), including the environment variables
   FRIDA_DEVICE, FRIDA_HOST, FRIDA_CERTIFICATE, FRIDA_ORIGIN, FRIDA_TOKEN and FRIDA_DEVICE_OPTIONS.
@@ -43,7 +46,7 @@ const usage = `
                                     "control-endpoint=(string)localabstract:/my-frida-server" (types: string, bool, int)
 
   Target options:
-    -f, --file <target>             Spawn FILE
+    -f, --spawn <target>            Spawn the app or program (--file, as in frida, works too)
     -F, --attach-frontmost          Attach to frontmost application
     -n, --attach-name <name>        Attach to NAME
     -N, --attach-identifier <id>    Attach to IDENTIFIER
@@ -62,20 +65,21 @@ const usage = `
     --kill-on-exit                  Kill the spawned program when the run is over
 
   Test options:
-    -o, --out <path>                Path of the output file for JSON reporter (default: disabled)
-    -g, --test-name-pattern <regex> Run only tests whose full name (describe names and test name, joined by spaces)
+    -o, --output <path>             Path of the output file for the JSON report (default: disabled)
+    -g, --grep <regex>              Run only tests whose full name (describe names and test name, joined by spaces)
                                     matches REGEX, case-insensitively; the others are reported as skipped
     --reporter <pretty|ndjson|failures>
                                     "failures" prints only what failed and the summary; "ndjson" streams one JSON
                                     record per line to stdout, and prints for people to stderr (default: pretty, or
                                     $FRIDA_TEST_REPORTER)
     -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables)
-    -d, --delay <s>                 Start running the test suites after this many seconds (default: 0)
+    -d, --delay <s>                 Start running the test suites after this many seconds, e.g. 0.5 (default: 0)
     --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
-    -k, --keep                      Keep the generated agent bundle in .frida-test-cache/
-    -w, --watch                     Re-run on changes to <src_path>... without re-spawning/re-attaching
+    -k, --keep-bundle               Keep the generated agent bundle in .frida-test-cache/
+    -w, --watch                     Re-run on changes to <path>... without re-spawning/re-attaching
     -v, --verbose                   Enable verbose logging
     -h, --help                      Show this help message
+    --version                       Show the version of frida-test
 
   Examples:
     frida-test -U -f org.owasp.mastestapp ./test -o ./testing/reports/out.json
@@ -140,6 +144,10 @@ async function main(): Promise<void> {
     console.log(usage);
     return;
   }
+  if (options.version) {
+    console.log(fridaTestVersion());
+    return;
+  }
 
   logger.setVerbose(options.verbose);
 
@@ -183,7 +191,7 @@ async function main(): Promise<void> {
     const stopForwarding = forwardSpawnedOutput(device, spawn);
     const isolated = new IsolatedRun(device, targetDef, spawn, testSuitePaths, bundleOptions, runnerOptions, options.verbose, delay);
     try {
-      await runOnceAndReport(() => isolated.run(), timeout, options.out);
+      await runOnceAndReport(() => isolated.run(), timeout, options.output);
     } finally {
       await isolated.dispose();
       stopForwarding();
@@ -218,7 +226,7 @@ async function main(): Promise<void> {
       await sleep(delay * 1000);
     }
 
-    await runOnceAndReport(() => runner.runTests(), timeout, options.out);
+    await runOnceAndReport(() => runner.runTests(), timeout, options.output);
   };
 
   try {
@@ -251,7 +259,7 @@ async function main(): Promise<void> {
           srcPaths: positionals,
           runner,
           bundleOptions,
-          runAndReport: (r) => runOnceAndReport(() => r.runTests(), timeout, options.out),
+          runAndReport: (r) => runOnceAndReport(() => r.runTests(), timeout, options.output),
           onTargetLost: () => {
             process.off("SIGINT", onSigint);
             resolve();

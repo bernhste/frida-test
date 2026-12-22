@@ -29,6 +29,7 @@ function parseInteger(value: string, { hex = false }: { hex?: boolean } = {}): n
 
 export interface CliOptions {
   help: boolean;
+  version: boolean;
   verbose: boolean;
   srcPaths: string[];
   device: DeviceSelector;
@@ -36,7 +37,7 @@ export interface CliOptions {
   target: TargetDef;
   spawn: SpawnSettings;
   killOnExit: boolean;
-  out?: string;
+  output?: string;
   delay: number;
   timeout: number;
   watch: boolean;
@@ -109,9 +110,9 @@ export function shellSplit(text: string): string[] {
   return words;
 }
 
-function parseTimeout(value: string): number {
+function parseSeconds(value: string, name: string): number {
   const n = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
-  if (!(n >= 0 && n <= MAX_TIMER_SECONDS)) fail(`timeout must be a non-negative number of seconds, at most ${MAX_TIMER_SECONDS}`);
+  if (!(n >= 0 && n <= MAX_TIMER_SECONDS)) fail(`${name} must be a non-negative number of seconds, at most ${MAX_TIMER_SECONDS}`);
   return n;
 }
 
@@ -152,7 +153,8 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       "keepalive-interval": { type: "string" },
       "device-option": { type: "string", multiple: true, default: [] },
 
-      file: { type: "string", short: "f" },
+      spawn: { type: "string", short: "f" },
+      file: { type: "string" },
       "attach-frontmost": { type: "boolean", short: "F", default: false },
       "attach-name": { type: "string", short: "n" },
       "attach-identifier": { type: "string", short: "N" },
@@ -170,22 +172,24 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       pause: { type: "boolean", default: false },
       "kill-on-exit": { type: "boolean", default: false },
 
-      out: { type: "string", short: "o" },
+      output: { type: "string", short: "o" },
       delay: { type: "string", short: "d", default: "0" },
       timeout: { type: "string", short: "t", default: "600" },
-      keep: { type: "boolean", short: "k", default: false },
+      "keep-bundle": { type: "boolean", short: "k", default: false },
       isolate: { type: "boolean", default: false },
-      "test-name-pattern": { type: "string", short: "g" },
+      grep: { type: "string", short: "g" },
       reporter: { type: "string" },
       watch: { type: "boolean", short: "w", default: false },
       verbose: { type: "boolean", short: "v", default: false },
       help: { type: "boolean", short: "h", default: false },
+      version: { type: "boolean", default: false },
     },
   });
 
-  if (values.help) {
+  if (values.help || values.version) {
     return {
-      help: true,
+      help: values.help,
+      version: values.version,
       verbose: values.verbose,
       srcPaths: positionals,
       device: "local",
@@ -204,7 +208,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
   }
 
   if (positionals.length === 0) {
-    fail("Missing required argument <src_path>...");
+    fail("Missing required argument <path>...");
   }
 
   const primaryDeviceFlags = [values.device !== undefined, values.usb, values.remote, values.host !== undefined].filter(Boolean).length;
@@ -244,8 +248,11 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     ...values["device-option"].map(parseTypedOption),
   ]);
 
+  if (values.spawn !== undefined && values.file !== undefined) fail("--spawn and --file mean the same: give only one");
+  const spawnTarget = values.spawn ?? values.file;
+
   const targetFlags = [
-    values.file !== undefined,
+    spawnTarget !== undefined,
     values["attach-frontmost"],
     values["attach-name"] !== undefined,
     values["attach-identifier"] !== undefined,
@@ -259,8 +266,8 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
   }
 
   let target: TargetDef;
-  if (values.file !== undefined) {
-    target = { file: values.file };
+  if (spawnTarget !== undefined) {
+    target = { file: spawnTarget };
   } else if (values["attach-frontmost"]) {
     target = { frontmost: true };
   } else if (values["attach-name"] !== undefined) {
@@ -295,12 +302,12 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     });
   }
 
-  const testNamePattern = values["test-name-pattern"];
+  const testNamePattern = values.grep;
   if (testNamePattern !== undefined) {
     try {
       new RegExp(testNamePattern, "i");
     } catch (error) {
-      fail(`Invalid --test-name-pattern "${testNamePattern}": ${(error as Error).message}`);
+      fail(`Invalid --grep "${testNamePattern}": ${(error as Error).message}`);
     }
   }
   const reporter =
@@ -312,8 +319,8 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
 
   const runtime = oneOf(values.runtime, "--runtime", ["qjs", "v8"] as const) as AgentRuntime | undefined;
 
-  const delay = parseNonNegativeInt(values.delay, "delay", MAX_TIMER_SECONDS);
-  const timeout = parseTimeout(values.timeout);
+  const delay = parseSeconds(values.delay, "delay");
+  const timeout = parseSeconds(values.timeout, "timeout");
 
   const spawns = "file" in target;
   if (values.isolate && !spawns) fail("--isolate requires a target to spawn (-f)");
@@ -322,6 +329,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
 
   return {
     help: false,
+    version: false,
     verbose: values.verbose,
     srcPaths: positionals,
     device,
@@ -329,13 +337,13 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     target,
     spawn,
     killOnExit: values["kill-on-exit"],
-    out: values.out,
+    output: values.output,
     delay,
     timeout,
     watch: values.watch,
     isolate: values.isolate,
     reporter,
-    bundle: { keep: values.keep },
+    bundle: { keep: values["keep-bundle"] },
     runner: {
       runtime,
       pause: values.pause,

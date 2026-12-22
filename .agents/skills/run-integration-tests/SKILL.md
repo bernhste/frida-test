@@ -67,13 +67,13 @@ node ./bin/frida-test.js -U -f com.android.settings ./tests/integration/suites/b
 
 ## 4. Troubleshooting & Diagnostics
 
-- **Inspect generated bundle & scratch `tsconfig.json` (`-k` / `--keep`)**:
+- **Inspect generated bundle & scratch `tsconfig.json` (`-k` / `--keep-bundle`)**:
   Pass `-k` to retain the temporary workdir inside `.frida-test-cache/<tmp>/`, which contains the rewritten `agentRuntime.ts` (with suite imports), generated `tsconfig.json`, and `agentRuntime.bundle.js`.
 - **Enable lifecycle logs (`-v` / `--verbose`)**:
   Without `-v`, `logger.info` suppresses `[i]` host progress messages. Re-run failing suites with `-v` to trace bundling and session lifecycle steps.
 - **App initialization race on spawn (`-d` / `--delay`)**:
   When spawning (`-f`), `TestRunner` loads the script, resumes the process, and waits `--delay <seconds>` before invoking `rpc.exports.runTests`. Increase `-d` if suites depend on classes or native libraries loaded after startup.
-- **Export structured results (`-o` / `--out`)**:
+- **Export structured results (`-o` / `--output`)**:
   Pass `-o test-results.json` to write the `RunSummary` JSON report for inspection.
 - **Cannot connect or cannot spawn:** check each layer in order:
 

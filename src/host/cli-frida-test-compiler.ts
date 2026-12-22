@@ -2,19 +2,20 @@ import chalk from "chalk";
 import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { bundleAgent } from "./bundler.js";
+import { CliError } from "./cli-options.js";
 import { collectTestSuitePaths } from "./collector.js";
 import { logger } from "./logger.js";
+import { fridaTestVersion } from "./version.js";
 
 const usage = `
-  Usage: frida-test-compile [options] <src_path>...
+  Usage: frida-test-compile [options] <path>...
 
   Options:
-    -o, --out <path>                Path of the output file for the compiled agent bundle (default: stdout)
-    -k, --keep                      Keep the generated agent bundle in .frida-test-cache/
+    -o, --output <path>             Path of the output file for the compiled agent bundle (default: stdout)
+    -k, --keep-bundle               Keep the generated agent bundle in .frida-test-cache/
     -h, --help                      Show this help message
+    --version                       Show the version of frida-test
 `;
-
-class CliError extends Error {}
 
 function fail(message: string): never {
   throw new CliError(message);
@@ -24,9 +25,10 @@ async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      out: { type: "string", short: "o" },
-      keep: { type: "boolean", short: "k", default: false },
+      output: { type: "string", short: "o" },
+      "keep-bundle": { type: "boolean", short: "k", default: false },
       help: { type: "boolean", short: "h", default: false },
+      version: { type: "boolean", default: false },
     },
   });
 
@@ -34,17 +36,21 @@ async function main(): Promise<void> {
     console.log(usage);
     return;
   }
+  if (values.version) {
+    console.log(fridaTestVersion());
+    return;
+  }
 
   if (positionals.length === 0) {
-    fail("Missing required argument <src_path>...");
+    fail("Missing required argument <path>...");
   }
 
   const testSuitePaths = await collectTestSuitePaths(positionals);
 
-  const bundle = await bundleAgent(testSuitePaths, { keep: values.keep });
+  const bundle = await bundleAgent(testSuitePaths, { keep: values["keep-bundle"] });
 
-  if (values.out) {
-    await writeFile(values.out, bundle, "utf8");
+  if (values.output) {
+    await writeFile(values.output, bundle, "utf8");
   } else {
     console.log(bundle);
   }

@@ -4,6 +4,18 @@ import { CliError, MAX_TIMER_SECONDS, parseCliOptions, parseEnvEntry, parseTyped
 const parse = (line: string, env = {}) => parseCliOptions(line.split(" ").filter(Boolean), env);
 
 describe("parseCliOptions", () => {
+  it("writes the report to --output or -o", () => {
+    expect(parse("-f x --output r.json ./t").output).toBe("r.json");
+    expect(parse("-f x -o r.json ./t").output).toBe("r.json");
+    expect(parse("-f x ./t").output).toBeUndefined();
+    expect(() => parse("-f x --out r.json ./t")).toThrow("Unknown option '--out'");
+  });
+
+  it("asks for the version without a target or a directory", () => {
+    expect(parse("--version")).toMatchObject({ version: true, help: false });
+    expect(parse("-f x ./t").version).toBe(false);
+  });
+
   it("defaults to the local device, as frida does", () => {
     const options = parse("-f com.a ./tests");
     expect(options.device).toBe("local");
@@ -27,6 +39,12 @@ describe("parseCliOptions", () => {
       const options = parse("-D a -D b -f x -f y ./t");
       expect(options.device).toEqual({ id: "b" });
       expect(options.target).toEqual({ file: "y" });
+    });
+
+    it("spawns with --spawn and with frida's --file", () => {
+      expect(parse("--spawn com.a ./t").target).toEqual({ file: "com.a" });
+      expect(parse("--file com.a ./t").target).toEqual({ file: "com.a" });
+      expect(() => parse("--spawn a --file b ./t")).toThrow("--spawn and --file mean the same: give only one");
     });
 
     it("rejects more than one of -D, -U, -R and -H with frida's message", () => {
@@ -145,6 +163,10 @@ describe("parseCliOptions", () => {
       expect(() => parseCliOptions(["-H", "h", "--keepalive-interval", "1.5", "-p", "1", "./t"])).toThrow(/keepalive-interval must be/);
     });
 
+    it("takes fractions of a second for -t and -d", () => {
+      expect(parse("-t 1.5 -d 0.5 -f x ./t")).toMatchObject({ timeout: 1.5, delay: 0.5 });
+    });
+
     it("limits -t and -d to what a timer can wait", () => {
       expect(parse(`-t ${MAX_TIMER_SECONDS} -d ${MAX_TIMER_SECONDS} -f x ./t`)).toMatchObject({
         timeout: MAX_TIMER_SECONDS,
@@ -154,11 +176,11 @@ describe("parseCliOptions", () => {
       expect(() => parse(`-d ${MAX_TIMER_SECONDS + 1} -f x ./t`)).toThrow(/delay must be .* at most 2147483/);
     });
 
-    it("parses -g/--test-name-pattern and rejects an invalid regular expression", () => {
+    it("parses -g/--grep and rejects an invalid regular expression", () => {
       expect(parse("-f x -g ssl|pinning ./t").runner.testNamePattern).toBe("ssl|pinning");
-      expect(parse("-f x --test-name-pattern ^Hooks ./t").runner.testNamePattern).toBe("^Hooks");
+      expect(parse("-f x --grep ^Hooks ./t").runner.testNamePattern).toBe("^Hooks");
       expect(parse("-f x ./t").runner).not.toHaveProperty("testNamePattern");
-      expect(() => parse("-f x -g ( ./t")).toThrow(/Invalid --test-name-pattern "\("/);
+      expect(() => parse("-f x -g ( ./t")).toThrow(/Invalid --grep "\("/);
     });
 
     it("parses --reporter", () => {

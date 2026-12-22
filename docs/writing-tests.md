@@ -76,7 +76,7 @@ describe("ClassLoader", () => {
 
 ## Filtering Tests by Name
 
-To run some tests without editing the source, pass `-g`/`--test-name-pattern <regex>`. Only the tests whose full name matches run; the full name is the names of the enclosing `describe()` blocks and the test's own name, joined by spaces, and it is matched case-insensitively, as in Jest's `--testNamePattern`. The other tests are reported as `skipped`, and the hooks of a `describe()` without a matching test don't run. The filter combines with `.only` and `.skip`.
+To run some tests without editing the source, pass `-g`/`--grep <regex>`. Only the tests whose full name matches run; the full name is the names of the enclosing `describe()` blocks and the test's own name, joined by spaces, and it is matched case-insensitively, as in Jest's `--testNamePattern`. The other tests are reported as `skipped`, and the hooks of a `describe()` without a matching test don't run. The filter combines with `.only` and `.skip`.
 
 ```sh
 # runs "ClassLoader should load a known class", skips "ClassLoader should throw ..."
