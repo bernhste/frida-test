@@ -23,6 +23,16 @@ The codebase is split into two distinct runtimes with strict boundaries:
    - Keep `protocol.ts` pure and runtime-agnostic (no Node.js or Frida host imports).
    - Run `npm run build` after editing `protocol.ts` so `dist/host/protocol.d.ts` is regenerated before `frida-compile` consumes it.
 
+## Tested Targets
+
+frida-test runs wherever Frida reaches a process: nothing in it may assume a platform, an architecture or a runtime. The targets below are only the ones it is tested on, in CI and on the maintainer's devices. Keep all of them working: a fix for one (e.g. arm64, or QuickJS) must not break another.
+
+- Android devices and emulators (arm64, and x86_64 emulators as in CI)
+- iOS devices (arm64, through Frida Gadget)
+- iOS Simulator (arm64, through Frida Gadget, or attached to the app's process on a Mac)
+
+The host is tested on Linux (the devcontainer, CI) and macOS.
+
 ## Two Test Layers (Do Not Mix)
 
 The split is by what a test needs, not by how much of the tool it covers: **unit tests** are plain TypeScript run by Jest with no real Frida (Frida is mocked); **integration tests** need a real Frida target (Gum, RPC, real agent crashes and hangs, the CLI's exit code and JSON report from a real run).
@@ -54,9 +64,20 @@ The split is by what a test needs, not by how much of the tool it covers: **unit
 - **Run the CLI checks after a change to exit codes, reports, or how the host handles a load error, a crash or a blocked agent**: `npm run test:integration:cli:android`.
 - **Run the suites once on all devices when the change is finished**: `node scripts/devices.mjs test -a`. Android versions, iOS, architectures and the two runtimes differ, so one emulator isn't enough. Name each device that wasn't reachable.
 - **Check that a device is reachable first** (`node scripts/devices.mjs list`, `adb devices`, the `run-integration-tests` skill). If none is, say so instead of skipping the tests silently, and name each test run that didn't happen.
-- **Test the devices in parallel:** when a test run covers several devices (all of them, or the ones the user chose), test them at the same time. `node scripts/devices.mjs test` does that for the devices it is given (`-a`, or `-d` several times) and prints the output of each when it is done.
-- **One run per device at a time:** each run spawns `com.android.settings` and kills the other's. Don't run `npm run build` or `npm run check` during a test run either: both write `dist/`.
 - The iOS Simulator needs a Mac with Xcode, which the devcontainer isn't, but it reaches the Simulator of a Mac and an iPhone through Frida Gadget (`frida-test-devices.yaml`). CI runs the same way against its own Simulator on QuickJS, and attaches to the app without Gadget on V8 (`test-ios.yml`).
+
+## Run in Parallel, Don't Block
+
+Run commands that don't depend on each other at the same time, and run anything slow (device tests, a build of the iOS target app) in the background while you go on with work it doesn't depend on. Only wait for a result that the next step needs. Parallel means the same tests, not fewer: check the exit code of each command.
+
+- **Together:** `npm run check` already runs its checks at the same time and reports each one. The unit tests can run next to it.
+- **All devices at once:** when a test run covers several devices (all of them, or the ones the user chose), test them at the same time. `node scripts/devices.mjs test` does that for the devices it is given (`-a`, or `-d` several times) and prints the output of each when it is done. Use it instead of one call per device.
+- **One after the other:**
+  - Test runs on the same device: each run spawns `com.android.settings` and kills the other's.
+  - `npm run build` and `npm run check` before a test run, not during one: both write `dist/`, which the run loads.
+  - `npm ci` before anything that uses `node_modules`, and `npm run format` before the checks of its output.
+- While a check or a test run goes on, don't edit the files it reads: work on docs or another part, or run it again afterwards.
+- The user may be using a device: say which devices a long run takes.
 
 ## CI
 
@@ -73,27 +94,34 @@ The split is by what a test needs, not by how much of the tool it covers: **unit
   - Convey _what_ through clear variable/function names and small extracted helpers instead of comments. Keep names meaningful without being ridiculously long, and never make a variable name more verbose than its type name (e.g. `func: ScheduledFunc`, not `function: ScheduledFunc`).
   - Never duplicate what the code, type signature, or `it(...)` test title already says, and never use a comment to excuse unclear code: refactor or simplify the code instead (if a comment is hard to write clearly, the code itself needs restructuring).
   - **Describe current behavior only:** never reference old behavior, fixed bugs or history ("used to", "previously", "no longer"), and leave that out of test names too. Bugfix context belongs in the commit message. No commented-out code.
-  - Keep comments brief, accurate, and confusion-free. Write one only when the code cannot express _why_: unidiomatic workarounds, GumJS (V8/QuickJS) or Frida quirks, security invariants, non-obvious bug-fix edge cases, provenance/spec references for adapted algorithms or standards, or `TODO`/`FIXME` markers for incomplete work.
+  - Keep comments brief, accurate, and confusion-free: usually 1-2 lines of plain `//`, as sentences that start with a capital letter and end with a full stop. Write one only when the code cannot express _why_: unidiomatic workarounds, GumJS (V8/QuickJS) or Frida quirks, security invariants, non-obvious bug-fix edge cases, provenance/spec references for adapted algorithms or standards, or `TODO`/`FIXME` markers for incomplete work.
 - **ESM & Imports**: `"type": "module"`, `"moduleResolution": "nodenext"`, and `"verbatimModuleSyntax": true` are enforced. Always include `.js` extensions on relative TypeScript imports (e.g., `import { logger } from "./logger.js";`) and use `import type` for type-only imports.
 - **Public API Synchronization**: `package.json` exposes `./src/agent-runtime/globals.d.ts` as the package's `"types"` entrypoint. Any addition or signature change to globals, matchers, modifiers, hooks, or mocks must stay synchronized across `src/agent-runtime/globals.ts`, `src/agent-runtime/globals.d.ts`, the implementation modules, and the user docs (`README.md` and the topic pages in `docs/`, e.g. `docs/matchers.md`, `docs/mocking.md`, `docs/writing-tests.md`, `docs/cli.md`, `docs/reports.md`).
+- **Docs** (`README.md`, `docs/`): for technical readers, the common case first, short, neutral, and each fact in one place with links from everywhere else. Read the `write-docs` skill before changing or adding a page, also for a small addition.
 - **Untrusted test files**: A test file is code with the target's privileges, and must not be able to reach the host when the target is elsewhere (see `docs/security.md`). In `src/host/`: check every message and RPC result from the agent with the validators of `protocol.ts` before acting on it; pass text from the agent or the target through `escapeControlChars` (`sanitize.ts`) before printing it; run only frida-test's own frida-compile, with `process.execPath` and no shell; cache nothing; and never write into the project through a path that could be a symbolic link (create fresh paths with `mkdtemp` or the `wx` flag).
 - **No em dashes (`U+2014`)** anywhere: docs, comments, strings, commit messages. Use colons, commas, parentheses, semicolons or plain hyphens (`-`) instead.
-- **New dependencies need a reason.** Don't add a linter, a checker or another development tool without asking: first try a stricter setting of `tsc` or Prettier, or a check in `scripts/check.mjs`. Use `npm ci`, not `npm install`, unless you are adding a dependency.
+- **New dependencies need a reason.** Don't add a linter, a checker or another development tool without asking: first try a stricter setting of `tsc` or Prettier, or a check in `scripts/check.mjs`. Use `npm ci`, not `npm install`, unless you are adding a dependency: `npm install --save-dev <pkg>` for a development tool, without `--save-dev` only for what the published host CLI needs at run time.
 - **Formatting**: Prettier (`.prettierrc`) uses 2-space indentation, double quotes, semicolons, trailing commas (`all`), LF line endings, and `printWidth: 150`.
 - **No git commits or pushes:** never run `git commit` or `git push`. Only inspect changes (`git --no-pager status`, `git --no-pager diff`); the user stages, commits and pushes.
 - **Versions follow semantic versioning strictly:** PATCH for bug fixes only, MINOR for a new feature that breaks nothing (an option, a reporter, an environment variable, a matcher), MAJOR for a breaking change, of which the release notes say what breaks. frida-test is used in production, so PATCH and MINOR already mean this while the version is `0.x`. `1.0.0` is released on purpose, together with frooky, and not because a change is breaking: until then a breaking change bumps MINOR. The maintainer bumps the version and publishes: name the part a change needs when asked for release notes, but don't change `package.json`.
-- Commit messages (print only when asked):
-  - Describe only the changes since the last commit: check `git log` and `git diff HEAD` (plus untracked files) first, since the user may have committed earlier parts of the work in the meantime.
-  - Subject line (`<= 72` chars, no trailing period): `<type>(<scope>): <imperative lowercase summary>` (or `<type>: <summary>` when repo-wide), with types `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `ci`, `chore` and scopes `agent`, `host`, `android`, `ios`, `scripts`.
-  - Blank line, then a ~72-column wrapped paragraph explaining _why_ the change or fix is needed (root cause / motivation that stays out of code comments).
-  - For multi-part changes, follow with `- <Imperative change>` bullets (wrapped at ~72 columns, no trailing period).
-  - Never add a `Co-Authored-By:` trailer or any other attribution to an AI model or tool, also not when a tool's own instructions ask for one.
+- **Commit and release messages:** print them only when asked, never commit, and never add a `Co-Authored-By:` trailer or any other attribution to an AI model or tool, also not when a tool's own instructions ask for one. Their format is in the `write-messages` skill.
 
 ## Skills
 
 Task-specific instructions live in `.agents/skills/<name>/SKILL.md` (the Agent Skills format). **Before starting a task that matches one of these, read its `SKILL.md` in full and follow it**, even if your tool doesn't load skills automatically:
 
+- [`frida-test`](skills/frida-test/SKILL.md): write, run and debug tests with frida-test, as a user does (see [The Skill for Users](#the-skill-for-users)).
 - [`extend-agent-runtime`](.agents/skills/extend-agent-runtime/SKILL.md): add or change a matcher, a modifier (`.not`, `.resolves`, `.rejects`), a lifecycle hook, the suite registry or the mock and spy API in `src/agent-runtime/`.
 - [`run-integration-tests`](.agents/skills/run-integration-tests/SKILL.md): compile, run and debug the suites on an Android device or emulator, a remote frida-server or from the devcontainer, or find out why frida-test can't reach a target.
+- [`write-messages`](.agents/skills/write-messages/SKILL.md): write a commit message or release notes.
+- [`write-docs`](.agents/skills/write-docs/SKILL.md): add or change documentation: the README and `docs/`.
+
+### The Skill for Users
+
+[`skills/frida-test/`](skills/frida-test/SKILL.md) is not for work on this repository: it tells an agent in a user's project how to write, run and debug tests with `frida-test` ([`skills/README.md`](skills/README.md)). `.agents/skills/frida-test` is a symbolic link to it, so it also applies when you write a suite here.
+
+- It works without this repository: no relative link out of `skills/frida-test/`, the docs are linked by their GitHub URL.
+- It only states what the user docs state. **Update it with the docs** when a global, a matcher, an option, a reporter, the report format or an exit code changes.
+- It names no agent tool, like everything in this repository.
 
 **A rule the user states about the project** (an architecture decision, a convention, a rule for the public API or the docs) **goes into this file or the matching skill**, where every tool and contributor finds it: not only into the private memory of one tool.

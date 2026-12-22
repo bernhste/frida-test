@@ -11,6 +11,10 @@ description: >-
 
 Executing `frida-test` suites requires building the host CLI (`npm run build`) and connecting to a Frida-capable target, or using `frida-test-compile` when no target device is available.
 
+Device runs are the slowest checks: start them in the background and go on with work that doesn't depend on them, but never two runs on the same device, and no `npm run build` or `npm run check` during a run (see "Run in Parallel, Don't Block" in `AGENTS.md`).
+
+**Run a finished change on all devices** (`node scripts/devices.mjs test -a`): the Android emulators, the iOS Simulator and the iPhone, not only one emulator. Architectures, Android versions and the two runtimes differ. The user may be using a device, so say which devices a long run takes, and name each device that wasn't reachable.
+
 ## 1. Build the Host CLI First
 
 `bin/frida-test.js` and `bin/frida-test-compile.js` load compiled modules from `dist/host/`. Always build after editing `src/host/`:
@@ -33,7 +37,7 @@ This runs `src/host/collector.ts` and `src/host/bundler.ts` (`frida-compile` + T
 
 ### The Devices of `frida-test-devices.yaml`
 
-`node scripts/devices.mjs list` shows the devices of the gitignored `frida-test-devices.yaml` (format: `frida-test-devices.yaml.example`) and whether they are reachable. `node scripts/devices.mjs test -a` builds the host and runs the suites on each of them, on QuickJS and on V8; `-d <name>` selects one, `--cli` adds the CLI checks on Android, and what follows `--` goes to `frida-test`. An Android entry runs as `ADB_SERVER_SOCKET=tcp:<adb> frida-test -D <serial> -f com.android.settings`. An iOS entry runs as `frida-test -H <gadget>:27042 -n Gadget`, after the script restarted the target app (`org.frida-test.target`, or `$FRIDA_TEST_APP`) through the WebDriverAgent on port 8100 of that host; the app is the one of `tests/target-apps/ios/`, built on a Mac with `make build GADGET=1 GADGET_ADDRESS=0.0.0.0 && make install` (with `PLATFORM=device` on both for an iPhone). Through Gadget the suites run on QuickJS only: V8 can't run in it on iOS.
+`node scripts/devices.mjs list` shows the devices of the gitignored `frida-test-devices.yaml` (format: `frida-test-devices.yaml.example`) and whether they are reachable. `node scripts/devices.mjs test -a` builds the host and runs the suites on all of them at the same time, on QuickJS and on V8, and prints the output of each device when it is done; `-d <name>` selects one, `--cli` adds the CLI checks on Android, and what follows `--` goes to `frida-test`. An Android entry runs as `ADB_SERVER_SOCKET=tcp:<adb> frida-test -D <serial> -f com.android.settings`. An iOS entry runs as `frida-test -H <gadget>:27042 -n Gadget`, after the script restarted the target app (`org.frida-test.target`, or `$FRIDA_TEST_APP`) through the WebDriverAgent on port 8100 of that host; the app is the one of `tests/target-apps/ios/`, built on a Mac with `make build GADGET=1 GADGET_ADDRESS=0.0.0.0 && make install` (with `PLATFORM=device` on both for an iPhone). Through Gadget the suites run on QuickJS only: V8 can't run in it on iOS.
 
 ### Devcontainer Host Bridge (`ADB_SERVER_SOCKET`)
 
@@ -71,3 +75,18 @@ node ./bin/frida-test.js -U -f com.android.settings ./tests/integration/suites/b
   When spawning (`-f`), `TestRunner` loads the script, resumes the process, and waits `--delay <seconds>` before invoking `rpc.exports.runTests`. Increase `-d` if suites depend on classes or native libraries loaded after startup.
 - **Export structured results (`-o` / `--out`)**:
   Pass `-o test-results.json` to write the `RunSummary` JSON report for inspection.
+- **Cannot connect or cannot spawn:** check each layer in order:
+
+  ```sh
+  node scripts/devices.mjs list                # 0. the devices of frida-test-devices.yaml and whether they are reachable
+  adb devices                                  # 1. device listed as "device" (not "offline"/"unauthorized")
+  adb shell 'ps -A | grep -i frida'            # 2. frida-server runs (the binary may carry a version suffix)
+  frida-ps -U | head -3                        # 3. the host's frida can talk to it (lists processes)
+  frida --version                              # 4. compare with the server's version:
+  adb shell 'for f in /data/local/tmp/frida-server*; do $f --version; done'
+  adb shell pidof com.android.settings         # 5. target running, only needed to attach (-n/-N/-p), not to spawn (-f)
+  ```
+
+  A frida-server of another major version can't talk to the host. frida-server doesn't survive a restart of the emulator. If no device is listed, stop and tell the user: the emulator and the services of the host can't be started from inside the container.
+
+- **`Fatal error: unable to find module 'libopenjdkjvmti.so'` after tests that use Java passed**, rarely, right after a spawn: an upstream bug in frida-java-bridge's JVMTI loading (<https://github.com/frida-packages/frida-java-bridge/pull/427>), not a failure of the tests. Run again. `src/agent-runtime/javaBridgeWorkarounds.ts` works around the `access violation accessing 0x0` of the same code.

@@ -74,5 +74,7 @@ Run `frida-test --help` for all options. For a large suite, `--reporter failures
 | [Reports](./docs/reports.md)             | The reporters (`--reporter pretty\|failures\|ndjson`, `FRIDA_TEST_REPORTER`), the JSON report (`-o`) and streaming NDJSON results                               |
 | [Security](./docs/security.md)           | What a test file can do, what `frida-test` protects against, and running test files you did not write                                                           |
 
+To let a coding agent write and run the tests, give it the [skill for users of `frida-test`](./skills/README.md).
+
 > [!TIP]
 > `frida-test` tests itself. For examples of every feature, have a look at the `*.test.ts` files in the [tests folder](./tests/).
