@@ -3,7 +3,7 @@
 # the bundle ID in APP_ID, as arm64, not arm64e. `make build` needs macOS with Xcode.
 #
 # PLATFORM=simulator (the default) builds an unsigned app for the Simulator, which `make install` puts into the booted
-# one. PLATFORM=device builds for an iPhone and signs with the Apple Development identity of TEAM_ID, by default the
+# one. The apps with and without Gadget have files of their own in dist/, so pass GADGET=1 to `make install` too. PLATFORM=device builds for an iPhone and signs with the Apple Development identity of TEAM_ID, by default the
 # team last selected in Xcode; `make install PLATFORM=device` installs on the connected iPhone, or on DEVICE_UDID.
 #
 # GADGET=1 links Frida Gadget of the frida version in package-lock.json into the app, which then listens on
@@ -38,7 +38,7 @@ ENTITLEMENTS := $(BUILD_DIR)/app.entitlements
 
 ifeq ($(PLATFORM),simulator)
   APP_SRC      := $(DERIVED_DATA)/Build/Products/Debug-iphonesimulator/$(SCHEME).app
-  APP_DST      := $(DIST_DIR)/frida-test-target.app
+  APP_DST      := $(DIST_DIR)/frida-test-target$(if $(filter 1,$(GADGET)),-gadget).app
   DESTINATION  := generic/platform=iOS Simulator
   SIGNING      := CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
   CODE_SIGNING := optional

@@ -11,7 +11,7 @@ const usage = `
   Runs the integration tests on the devices of frida-test-devices.yaml (see frida-test-devices.yaml.example), which
   has the format of frooky's frooky-devices.yaml. An Android device needs frida-server. An iOS Simulator or iPhone
   needs the target app of tests/target-apps/ios/ built with GADGET=1: it is restarted through the WebDriverAgent on
-  port 8100 of the entry's host. An iPhone runs the suites on QuickJS only: without a jailbreak, V8 can't run there.
+  port 8100 of the entry's host. Through Gadget the suites run on QuickJS only: V8 can't run in it on iOS.
 
   Commands:
     list                            Show the devices and whether they are reachable
@@ -23,6 +23,8 @@ const usage = `
     -a, --all                       All devices
     --cli                           Also run the CLI checks (Android only: they spawn and kill their target)
     --local-simulator               The booted iOS Simulator of this Mac instead of a device of the file
+    --attach                        With --local-simulator: attach to the process of the app built without GADGET=1
+                                    instead of connecting to its Gadget, which also runs V8
     --appium <url>                  Restart the iOS app through this Appium server instead of the WebDriverAgent
     --no-restart                    Use the iOS app as it runs
     -h, --help                      Show this help message
@@ -169,8 +171,9 @@ async function waitForPort(address, open, timeoutMs) {
 }
 
 function runtimesOf(device) {
-  // V8 needs to write code at run time, which iOS only allows in the Simulator and on a jailbroken iPhone.
-  return device.platform === "ios" && device.kind === "device" ? ["qjs"] : RUNTIMES;
+  // V8 writes code at run time. An iPhone without a jailbreak doesn't allow that, and in the Simulator the V8 of Gadget
+  // crashes the app when it does (EXC_BAD_ACCESS in gum-js-loop), while the V8 of an attached agent runs.
+  return device.platform === "ios" && !device.attach ? ["qjs"] : RUNTIMES;
 }
 
 function deviceEnv(device) {
@@ -179,7 +182,10 @@ function deviceEnv(device) {
 }
 
 function targetArgs(device) {
-  return device.platform === "android" ? ["-D", device.serial, "-f", ANDROID_TARGET] : ["-H", device.address, "-n", "Gadget"];
+  if (device.platform === "android") {
+    return ["-D", device.serial, "-f", ANDROID_TARGET];
+  }
+  return device.attach ? ["-D", "local", "-p", device.pid] : ["-H", device.address, "-n", "Gadget"];
 }
 
 function webDriverAgentUrl(device) {
@@ -243,7 +249,9 @@ async function openAppSession(device, appium) {
 
 async function restartIosApp(device, { appium }) {
   if (device.local) {
-    if ((await run(["xcrun", "simctl", "launch", "--terminate-running-process", "booted", IOS_APP])) !== 0) {
+    // prints e.g. `org.frida-test.target: 12345`
+    device.pid = (await capture(["xcrun", "simctl", "launch", "--terminate-running-process", "booted", IOS_APP])).trim().split(" ").pop();
+    if (!/^\d+$/.test(device.pid)) {
       throw new Error(`${IOS_APP} did not launch in the booted Simulator (\`make build GADGET=1 && make install\` in tests/target-apps/ios/)`);
     }
   } else {
@@ -265,6 +273,9 @@ async function restartIosApp(device, { appium }) {
     } finally {
       await session.close().catch(() => {});
     }
+  }
+  if (device.attach) {
+    return;
   }
   if (!(await waitForPort(device.address, true, GADGET_OPEN_TIMEOUT_MS))) {
     throw new Error(`${IOS_APP} does not listen at ${device.address}: is it installed, and built with GADGET=1 (tests/target-apps/ios/)?`);
@@ -318,7 +329,17 @@ async function testDevice(device, options) {
 function parseArguments(argv) {
   const separator = argv.indexOf("--");
   const own = separator === -1 ? argv : argv.slice(0, separator);
-  const options = { command: null, names: [], all: false, cli: false, help: false, localSimulator: false, noRestart: false, appium: null };
+  const options = {
+    command: null,
+    names: [],
+    all: false,
+    cli: false,
+    help: false,
+    localSimulator: false,
+    attach: false,
+    noRestart: false,
+    appium: null,
+  };
   options.fridaTestArgs = separator === -1 ? [] : argv.slice(separator + 1);
   for (let i = 0; i < own.length; i++) {
     const arg = own[i];
@@ -330,6 +351,8 @@ function parseArguments(argv) {
       options.cli = true;
     } else if (arg === "--local-simulator") {
       options.localSimulator = true;
+    } else if (arg === "--attach") {
+      options.attach = true;
     } else if (arg === "--no-restart") {
       options.noRestart = true;
     } else if (arg === "--appium") {
@@ -382,7 +405,10 @@ async function main() {
     throw new UsageError(`Unknown command: ${options.command}`);
   }
 
-  const selected = options.localSimulator ? [LOCAL_SIMULATOR] : selectDevices(devices, options);
+  if (options.attach && (!options.localSimulator || options.noRestart)) {
+    throw new UsageError("--attach needs --local-simulator, and the script to launch the app");
+  }
+  const selected = options.localSimulator ? [{ ...LOCAL_SIMULATOR, attach: options.attach }] : selectDevices(devices, options);
   if (selected.length === 0) {
     throw new UsageError(`${CONFIG_NAME} has no device`);
   }

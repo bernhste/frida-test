@@ -1,8 +1,9 @@
 name: Test iOS Simulator
 
-# frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator, on QuickJS and V8. The app has
-# Frida Gadget (GADGET=1 of tests/target-apps/ios/Makefile), like the one of a developer's own Simulator, so the tests
-# take the same way to it here and there. Suites that need Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
+# frida-test's agent suites (tests/integration/suites/) in an app in the iOS Simulator. On QuickJS the app has Frida
+# Gadget (GADGET=1 of tests/target-apps/ios/Makefile), like the one of a developer's own Simulator or iPhone, so the
+# tests take the same way to it here and there. On V8 frida-test attaches to the process of the app without Gadget: the
+# V8 of Gadget crashes the Simulator's app. Suites that need Android (Java) skip themselves there. The CLI checks (tests/integration/cli/) spawn their target with -f, which the
 # Simulator's apps can't be, so they run on Android only (test-android.yml). Also a gate of publish.yml.
 on:
   workflow_call:
@@ -92,12 +93,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # the read-only token, for the GitHub API call that reads the SHA-256 of the Gadget it downloads
-      - name: Build the target app
+      # with and without Gadget, into files of their own in dist/; the read-only token is for the GitHub API call that
+      # reads the SHA-256 of the Gadget it downloads
+      - name: Build the target apps
         working-directory: tests/target-apps/ios
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: make build GADGET=1
+        run: |
+          make build GADGET=1
+          make build
 
       - name: Cache the target app
         uses: actions/cache/save@v6.1.0
@@ -107,7 +111,7 @@ jobs:
           enableCrossOsArchive: true
 
   test:
-    name: iOS Simulator (${{ matrix.runtime }})
+    name: iOS Simulator (${{ matrix.runtime }}, ${{ matrix.gadget == '1' && 'Gadget' || 'attached' }})
     runs-on: avrea-macos-26-8-vcpu
     needs:
       - look-up-target-app-ios
@@ -125,7 +129,11 @@ jobs:
       # one runtime failing should not cancel the other, their results are what tells the two apart
       fail-fast: false
       matrix:
-        runtime: [qjs, v8]
+        include:
+          - runtime: qjs
+            gadget: "1"
+          - runtime: v8
+            gadget: "0"
 
     steps:
       - name: Checkout repository
@@ -150,12 +158,21 @@ jobs:
 
       - name: Install the target app in the simulator
         working-directory: tests/target-apps/ios
-        run: make install
+        run: make install GADGET=${{ matrix.gadget }}
 
-      # launches the app in the booted simulator and connects to its Gadget; frida-test aborts after 600 s (its -t)
+      # attaching to the simulator's app needs the developer tools' debugging rights of the _developer group (Frida
+      # >= 17.31.1: earlier releases since 17.15.0 crash the simulator's apps as they attach)
+      - name: Allow debugging
+        if: matrix.gadget == '0'
+        run: |
+          sudo DevToolsSecurity -enable
+          sudo dseditgroup -o edit -a "$(whoami)" -t user _developer
+
+      # launches the app in the booted simulator and connects to its Gadget, or attaches to its PID; frida-test aborts
+      # after 600 s (its -t)
       - name: Run tests
         timeout-minutes: 15
-        run: npm run test:integration:suites:ios:simulator -- --runtime "${{ matrix.runtime }}" -o test-results.json
+        run: node scripts/devices.mjs test --local-simulator ${{ matrix.gadget == '0' && '--attach' || '' }} -- --runtime "${{ matrix.runtime }}" -o test-results.json
 
       - name: Summarize test results
         if: always()
