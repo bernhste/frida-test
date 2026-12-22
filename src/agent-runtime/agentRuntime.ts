@@ -1,5 +1,6 @@
 /// <reference types="frida-gum" />
 import type { AgentMessage, RunOptions, RunSummary } from "frida-test/protocol.js";
+import "./javaBridgeWorkarounds.js";
 import "./globals.js";
 import "./matchers.js";
 import { registry, runTests } from "./registry.js";
