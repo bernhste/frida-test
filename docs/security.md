@@ -8,10 +8,10 @@ A test file is a Frida agent. It runs inside the target process, with every Frid
 
 So what an untrusted test file can reach depends on where its target runs:
 
-| Target | What the test file can do |
-| --- | --- |
+| Target                                                                      | What the test file can do                                                                                                                     |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | A process on your machine (`-D local`, the default, also the iOS Simulator) | Anything your user account can: run commands, read your files and keys. **Running an untrusted test file locally is running untrusted code.** |
-| An app on a USB or remote device (`-U`, `-H`, `-D <id>`) | Anything the target process can on that device, with frida-server's privileges (usually root). |
+| An app on a USB or remote device (`-U`, `-H`, `-D <id>`)                    | Anything the target process can on that device, with frida-server's privileges (usually root).                                                |
 
 Run test files you have not reviewed only against a device you are prepared to lose, such as a throwaway emulator, and never against the local device.
 

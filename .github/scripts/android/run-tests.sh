@@ -3,36 +3,41 @@ set -uo pipefail
 
 RUNTIME="${1:?usage: run-tests.sh <qjs|v8>}"
 TARGET=(-U -f com.android.settings --runtime "$RUNTIME")
+CLI_CHECKS=(load-error aborted-run reporting)
 
 # Exceed frida-test's 600s -t so hung teardown still terminates in time to dump logcat below.
 RUN_TIMEOUT=660
 
-timeout --kill-after=30 "$RUN_TIMEOUT" npm run test:integration:suites:android -- --runtime "$RUNTIME" -o test-results.json > test-output-android.log 2>&1
+timeout --kill-after=30 "$RUN_TIMEOUT" npm run test:integration:suites:android -- --runtime "$RUNTIME" -o test-results.json
 status=$?
 
 # Invoke CLI checks directly; `npm run test:integration:cli:android -- --runtime` would only pass flags to the last `&&` command.
-timeout --kill-after=30 "$RUN_TIMEOUT" node ./tests/integration/cli/load-error.mjs "${TARGET[@]}" >> test-output-android.log 2>&1
-cli_status=$?
-if [ "$cli_status" -eq 0 ]; then
-  timeout --kill-after=30 "$RUN_TIMEOUT" node ./tests/integration/cli/aborted-run.mjs "${TARGET[@]}" >> test-output-android.log 2>&1
-  cli_status=$?
-fi
-if [ "$cli_status" -eq 0 ]; then
-  timeout --kill-after=30 "$RUN_TIMEOUT" node ./tests/integration/cli/reporting.mjs "${TARGET[@]}" >> test-output-android.log 2>&1
-  cli_status=$?
-fi
+cli_status=0
+for check in "${CLI_CHECKS[@]}"; do
+  timeout --kill-after=30 "$RUN_TIMEOUT" node "./tests/integration/cli/$check.mjs" "${TARGET[@]}" 2>&1 | tee -a test-output-cli.log
+  cli_status=${PIPESTATUS[0]}
+  if [ "$cli_status" -ne 0 ]; then
+    break
+  fi
+done
+
+# the suites are summarized from test-results.json by the workflow; the CLI checks only write a log
+{
+  if [ "$cli_status" -eq 0 ]; then
+    echo "## CLI checks ($RUNTIME): ✅ Passed"
+  else
+    echo "## CLI checks ($RUNTIME): ❌ Failed"
+    echo
+    echo '````text'
+    tail -n 200 test-output-cli.log
+    echo '````'
+  fi
+  echo
+} >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+
 if [ "$status" -eq 0 ]; then
   status=$cli_status
 fi
-
-cat test-output-android.log
-
-{
-  echo "### Android ($RUNTIME)"
-  echo '```'
-  cat test-output-android.log
-  echo '```'
-} >> "$GITHUB_STEP_SUMMARY"
 
 if [ "$status" -ne 0 ]; then
   # a crashed target only shows up in logcat; frida-test itself just reports "Script was destroyed unexpectedly"

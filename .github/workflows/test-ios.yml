@@ -6,7 +6,11 @@ name: Test iOS Simulator
 on:
   workflow_call:
   push:
-    # only changes to what the tests use boot the simulator (publish.yml calls this workflow regardless)
+    # no tags: `paths` doesn't apply to them, so a tag would test a commit again that its branch already tested, in the
+    # same concurrency group as the run of publish.yml for its release
+    branches: ["**"]
+    # only changes to what the tests use boot the simulator (publish.yml calls this workflow regardless); a pattern with
+    # ! excludes files of the ones above it
     paths: &paths
       - src/**
       - bin/**
@@ -16,7 +20,11 @@ on:
       - package-lock.json
       - tsconfig*.json
       - .github/workflows/test-ios.yml
+      - .github/actions/setup-node/**
       - .github/scripts/ios/**
+      - .github/scripts/summarize-test-results.mjs
+      - "!**/*.md"
+  # pull requests from forks, which push events of this repository don't cover; see `if:` of the jobs
   pull_request:
     paths: *paths
   workflow_dispatch:
@@ -24,7 +32,7 @@ on:
 permissions:
   contents: read
 
-# a newer push to the same branch or tag replaces the run of an older one
+# a newer push to the same branch replaces the run of an older one
 concurrency:
   group: test-ios-${{ github.ref }}
   cancel-in-progress: true
@@ -35,18 +43,19 @@ env:
 
 jobs:
   # The target app is built into the cache; macOS runners are scarce, so a Linux job looks it up first and the build only
-  # runs when tests/target-apps/ios/ or this workflow changed.
+  # runs when tests/target-apps/ios/ or this workflow changed. Every job that saves or restores the app runs on an Avrea
+  # runner: there actions/cache uses Avrea's cache, which GitHub-hosted runners don't see.
   look-up-target-app-ios:
     name: Look up cached iOS target app
     # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-24.04
+    runs-on: avrea-ubuntu-24.04-1-vcpu
     outputs:
       key: ${{ steps.key.outputs.key }}
       cache-hit: ${{ steps.lookup.outputs.cache-hit }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -57,7 +66,7 @@ jobs:
       # enableCrossOsArchive: the app is cached on macOS
       - name: Look up cached app
         id: lookup
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v6.1.0
         with:
           path: tests/target-apps/ios/dist
           key: ${{ steps.key.outputs.key }}
@@ -70,13 +79,14 @@ jobs:
     if: needs.look-up-target-app-ios.outputs.cache-hit != 'true'
     # Apple silicon: the app is arm64
     runs-on: avrea-macos-26-8-vcpu
-    # the Xcode of the build and of the tests, whose simulator runtimes must match; pinned rather than left to the runner image's default
+    # pinned, so an image update doesn't change the build: the macOS of the runner label and the Xcode of the build and
+    # of the tests, whose simulator runtimes must match
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -85,7 +95,7 @@ jobs:
         run: make build
 
       - name: Cache the target app
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@v6.1.0
         with:
           path: tests/target-apps/ios/dist
           key: ${{ needs.look-up-target-app-ios.outputs.key }}
@@ -101,8 +111,10 @@ jobs:
     if: >-
       !cancelled() && needs.look-up-target-app-ios.result == 'success' &&
       contains(fromJSON('["success", "skipped"]'), needs.build-target-app-ios.result)
+    # pinned like the build, and with them the simulator's iOS version (boot-simulator.sh); change the three together
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      IOS_SIMULATOR_VERSION: "26.5"
     timeout-minutes: 30
     strategy:
       # one runtime failing should not cancel the other, their results are what tells the two apart
@@ -112,22 +124,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "26"
-          cache: "npm"
-          cache-dependency-path: "./package-lock.json"
-
-      - name: Install dependencies
-        run: npm ci
+      # the current Node.js; test-android.yml runs the host on the minimum of `engines` in package.json
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node
 
       - name: Restore the target app
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v6.1.0
         with:
           path: tests/target-apps/ios/dist
           key: ${{ needs.look-up-target-app-ios.outputs.key }}
@@ -152,20 +158,11 @@ jobs:
       # launches the app in the booted simulator and attaches to its PID; frida-test aborts after 600 s (its -t)
       - name: Run tests
         timeout-minutes: 15
-        run: |
-          set -o pipefail
-          npm run test:integration:suites:ios:simulator -- --runtime "${{ matrix.runtime }}" -o test-results.json 2>&1 | tee test-output-ios.log
+        run: npm run test:integration:suites:ios:simulator -- --runtime "${{ matrix.runtime }}" -o test-results.json
 
       - name: Summarize test results
         if: always()
-        run: |
-          [ -f test-output-ios.log ] || exit 0
-          {
-            echo "### iOS Simulator (${{ matrix.runtime }})"
-            echo '```'
-            cat test-output-ios.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: node .github/scripts/summarize-test-results.mjs test-results.json "Agent suites (iOS Simulator, ${{ matrix.runtime }})"
 
       # the target app's crash report, e.g. when Frida's agent crashed it (its process is named MASTestApp)
       - name: Collect crash reports
@@ -175,11 +172,10 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: test-results-ios-simulator-${{ matrix.runtime }}
           path: |
             test-results.json
-            test-output-ios.log
             crash-reports/
           if-no-files-found: ignore

@@ -1,91 +1,81 @@
 name: Test Android
 
-# Unit tests, the npm package, and the agent suites and CLI checks on an Android emulator, on QuickJS and V8. Also a
-# gate of publish.yml, which publishes the package built here. The iOS Simulator runs in test-ios.yml, the other gate.
+# The npm package, and with it the agent suites and CLI checks on an Android emulator, on QuickJS and V8. Also a gate of
+# publish.yml, which publishes the package built here. The unit tests and static checks run in verify.yml, the iOS
+# Simulator in test-ios.yml.
 
 on:
   workflow_call:
   push:
-    # only changes to what the tests or the package use boot the emulator (publish.yml calls this workflow regardless)
-    paths:
+    # no tags: `paths` doesn't apply to them, so a tag would test a commit again that its branch already tested, in the
+    # same concurrency group as the run of publish.yml for its release
+    branches: ["**"]
+    # only changes to what the tests or the package use boot the emulator (publish.yml calls this workflow regardless);
+    # a pattern with ! excludes files of the ones above it
+    paths: &paths
       - src/**
       - bin/**
-      - tests/**
-      - "!tests/target-apps/ios/**"
+      - tests/integration/**
       - package.json
       - package-lock.json
       - tsconfig*.json
-      - jest.config.js
       - .github/workflows/test-android.yml
       - .github/workflows/build.yml
       - .github/actions/setup-node/**
       - .github/actions/setup-android-emulator/**
       - .github/scripts/android/**
+      - .github/scripts/summarize-test-results.mjs
+      - "!**/*.md"
+  # pull requests from forks, which push events of this repository don't cover; see `if:` of the jobs
+  pull_request:
+    paths: *paths
+  # other API levels than the one of a push
   workflow_dispatch:
+    inputs:
+      api-levels:
+        description: "Comma-separated Android API levels, e.g. 36 or 29, 36"
+        default: "34"
 
 permissions:
   contents: read
 
-# a newer push to the same branch or tag replaces the run of an older one
+# a newer push to the same branch replaces the run of an older one
 concurrency:
   group: test-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  unit:
-    name: Unit tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: ./.github/actions/setup-node
-
-      - name: Run unit tests
-        run: |
-          set +e
-          npm run test:unit > test-output-unit.log 2>&1
-          status=$?
-          cat test-output-unit.log
-          {
-            echo "### Unit tests"
-            echo '```'
-            cat test-output-unit.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $status
-
+  # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
   build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     uses: ./.github/workflows/build.yml
 
   test:
-    name: Android (${{ matrix.runtime }})
+    name: Android API ${{ matrix.api-level }} (${{ matrix.runtime }})
     runs-on: ubuntu-24.04
-    needs:
-      - unit
-      - build
+    needs: build
     timeout-minutes: 30
     strategy:
       # one runtime failing should not cancel the other, their results are what tells the two apart
       fail-fast: false
       matrix:
         runtime: [qjs, v8]
+        api-level: ${{ fromJSON(format('[{0}]', inputs.api-levels || '34')) }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
+      # the minimum of `engines` in package.json; test-ios.yml runs the host on the current version
       - name: Setup Node.js
         uses: ./.github/actions/setup-node
+        with:
+          node-version: "24"
 
       - name: Download frida-test artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: frida-test
           path: frida-test
@@ -101,7 +91,7 @@ jobs:
         run: echo "version=$(node -p "require('./node_modules/frida/package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Cache frida-server
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: ~/.cache/frida-test/frida-server
           key: frida-server-${{ steps.frida.outputs.version }}-android-x86_64
@@ -109,37 +99,39 @@ jobs:
       - name: Setup Android emulator environment
         uses: ./.github/actions/setup-android-emulator
         with:
-          api-level: "34"
+          api-level: ${{ matrix.api-level }}
 
       - name: Run tests
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
-          api-level: 34
+          api-level: ${{ matrix.api-level }}
           target: google_apis
           arch: x86_64
+          # true, the default, deletes the AVD with the booted snapshot that setup-android-emulator restores
+          force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           script: |
-            echo "Preparing scripts"
-            chmod +x .github/scripts/android/prep-device.sh
-            chmod +x .github/scripts/android/install-frida-server.sh
-            chmod +x .github/scripts/android/run-tests.sh
+            bash .github/scripts/android/prep-device.sh
+            bash .github/scripts/android/settle-emulator.sh
+            # the read-only token, for the GitHub API call that reads the SHA-256 of a frida-server it downloads
+            GH_TOKEN="${{ github.token }}" bash .github/scripts/android/install-frida-server.sh
+            bash .github/scripts/android/run-tests.sh "${{ matrix.runtime }}"
 
-            echo "Starting adb as root"
-            .github/scripts/android/prep-device.sh
-
-            echo "Installing frida server"
-            .github/scripts/android/install-frida-server.sh
-
-            echo "Run tests (${{ matrix.runtime }})"
-            .github/scripts/android/run-tests.sh "${{ matrix.runtime }}"
+      # the API levels can come from the event, so they reach the script through the environment
+      - name: Summarize test results
+        if: always()
+        env:
+          TITLE: Agent suites (Android API ${{ matrix.api-level }}, ${{ matrix.runtime }})
+        run: node .github/scripts/summarize-test-results.mjs test-results.json "$TITLE"
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-results-android-${{ matrix.runtime }}
+          name: test-results-android-api${{ matrix.api-level }}-${{ matrix.runtime }}
           path: |
             test-results.json
+            test-output-cli.log
             logcat-android.txt
           if-no-files-found: ignore

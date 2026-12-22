@@ -1,0 +1,83 @@
+name: Verify
+
+# What needs no device: the static checks of scripts/check.mjs and the unit tests. Also a gate of publish.yml.
+on:
+  workflow_call:
+  push:
+    # no tags: publish.yml calls this workflow for a release, in the same concurrency group as a push of its tag
+    branches: ["**"]
+  # pull requests from forks, which push events of this repository don't cover; see `if:` of the jobs
+  pull_request:
+
+permissions:
+  contents: read
+
+# a newer push to the same branch replaces the run of an older one
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-checks:
+    name: Static checks
+    # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node
+
+      # each step is one check of scripts/check.mjs, which runs all of them at once on a developer's machine
+
+      - name: Build
+        run: node scripts/check.mjs build
+
+      # the remaining checks run after a failed one, so a single run reports all of them
+      - name: Type check unit tests
+        if: ${{ !cancelled() }}
+        run: node scripts/check.mjs typecheck-tests
+
+      - name: Check formatting (Prettier)
+        if: ${{ !cancelled() }}
+        run: node scripts/check.mjs prettier
+
+      # rules of AGENTS.md that no other tool checks
+      - name: Check runtime boundaries and em dashes
+        if: ${{ !cancelled() }}
+        run: node scripts/check.mjs conventions
+
+      # frida-compile type checks src/agent-runtime/ and the suites, which tsc -b leaves out
+      - name: Compile agent runtime and integration suites
+        if: ${{ !cancelled() }}
+        run: node scripts/check.mjs compile-suites
+
+  unit:
+    name: Unit tests (Node ${{ matrix.node }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # the minimum of `engines` in package.json and the current version
+        node: ["24", "26"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-node
+        with:
+          node-version: ${{ matrix.node }}
+
+      # the github-actions reporter annotates the line of a failed test
+      - name: Run unit tests
+        run: npm run test:unit -- --reporters=default --reporters=github-actions

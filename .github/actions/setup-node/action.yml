@@ -1,16 +1,21 @@
-name: Setup Test Node.js
-description: Setup Node.js
+name: Setup Node.js
+description: Set up Node.js and install the dependencies of package-lock.json
+
+inputs:
+  node-version:
+    description: Node.js version
+    default: "26"
+
 runs:
   using: composite
   steps:
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-          cache: 'npm'
-          cache-dependency-path: './package-lock.json'
+    - name: Set up Node.js
+      uses: actions/setup-node@v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: "npm"
+        cache-dependency-path: "./package-lock.json"
 
-      - name: Install Node dependencies
-        shell: bash
-        run: npm ci
+    - name: Install Node dependencies
+      shell: bash
+      run: npm ci

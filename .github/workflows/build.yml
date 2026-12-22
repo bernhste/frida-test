@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -27,8 +27,16 @@ jobs:
           mkdir -p ./dist-pack
           npm pack --pack-destination ./dist-pack
 
+      # dist/ is built here and src/agent-runtime/ ships as source: a package without one of them installs, but can't run
+      - name: Check package contents
+        run: |
+          files="$(tar -tzf dist-pack/*.tgz)"
+          for file in bin/frida-test.js bin/frida-test-compile.js dist/host/cli-frida-test.js dist/host/protocol.d.ts src/agent-runtime/agentRuntime.ts src/agent-runtime/globals.d.ts; do
+            grep -qx "package/$file" <<< "$files" || { echo "::error::The package has no $file"; exit 1; }
+          done
+
       - name: Upload frida-test artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: frida-test
           path: dist-pack/*.tgz

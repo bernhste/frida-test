@@ -14,8 +14,9 @@ The codebase is split into two distinct runtimes with strict boundaries:
 2. **In-Process Agent Runtime (`src/agent-runtime/`)**
    - Runs **inside the instrumented target process** on Frida's GumJS runtime (not Node.js).
    - **Never import `node:*` built-ins or Node-only packages** in `src/agent-runtime/`. Only standard ES2024 features and Frida Gum globals (`send`, `rpc.exports`, `Process`, `Memory`, `Module`, `Interceptor`, `Java`, `ObjC`, etc.) are available at runtime.
+   - **It runs on QuickJS and on V8**, which differ in error messages, stack formats and timing. CI runs every agent suite on both (`--runtime qjs|v8`).
    - Shipped as raw `.ts` / `.d.ts` source in the npm package (`"files"` in `package.json`) and **excluded from `tsconfig.json`**. `npm run build` does **not** compile or typecheck `src/agent-runtime/`; it is compiled by `frida-compile` when bundling test suites.
-   - Preserve the `/// IMPORT TESTS SUITES ///` marker in `src/agent-runtime/agentRuntime.ts` — `src/host/bundler.ts` replaces it with static imports for each collected test file.
+   - Preserve the `/// IMPORT TESTS SUITES ///` marker in `src/agent-runtime/agentRuntime.ts`: `src/host/bundler.ts` replaces it with static imports for each collected test file.
 
 3. **Host-Agent Wire Protocol (`src/host/protocol.ts`)**
    - Shared contract between `src/host/` and `src/agent-runtime/` (imported in the agent via `frida-test/protocol.js`).
@@ -26,37 +27,68 @@ The codebase is split into two distinct runtimes with strict boundaries:
 
 The split is by what a test needs, not by how much of the tool it covers: **unit tests** are plain TypeScript run by Jest with no real Frida (Frida is mocked); **integration tests** need a real Frida target (Gum, RPC, real agent crashes and hangs, the CLI's exit code and JSON report from a real run).
 
-| Layer | Location | Runner | Imports & Globals |
-| --- | --- | --- | --- |
-| **Unit tests** | `tests/unit/*.test.ts` | Jest on Node.js (`npm run test:unit`) | Explicitly `import { describe, it, expect, jest, ... } from "@jest/globals";` |
-| **Integration: agent suites** | `tests/integration/suites/*.test.ts` | `frida-test` inside a target process (`npm run test:integration:suites:android`) | Start with `/// <reference types="../../../src/agent-runtime/globals.d.ts" />`, end with `export {};`, and use `frida-test` globals (`describe`, `it`/`test`, `expect`, `before*`/`after*`, `fn`, `spyOn`, `fridaTest`). **Never** import `@jest/globals`. |
-| **Integration: CLI checks** | `tests/integration/cli/*.mjs` (+ `tests/integration/cli/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target and assert on its exit code, output and JSON report (`npm run test:integration:cli:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle or a run (e.g. throw at load time, block the agent thread, kill the target) or to fail on purpose, so keep them out of `tests/integration/suites/`: frida-test collects `*.test.ts` recursively. |
+| Layer                         | Location                                                            | Runner                                                                                                                                                                  | Imports & Globals                                                                                                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Unit tests**                | `tests/unit/*.test.ts`                                              | Jest on Node.js (`npm run test:unit`)                                                                                                                                   | Explicitly `import { describe, it, expect, jest, ... } from "@jest/globals";`                                                                                                                                                                                                   |
+| **Integration: agent suites** | `tests/integration/suites/*.test.ts`                                | `frida-test` inside a target process (`npm run test:integration:suites:android`)                                                                                        | Start with `/// <reference types="../../../src/agent-runtime/globals.d.ts" />`, end with `export {};`, and use `frida-test` globals (`describe`, `it`/`test`, `expect`, `before*`/`after*`, `fn`, `spyOn`, `fridaTest`). **Never** import `@jest/globals`.                      |
+| **Integration: CLI checks**   | `tests/integration/cli/*.mjs` (+ `tests/integration/cli/fixtures/`) | Plain Node.js scripts that drive `bin/frida-test.js` against a real target and assert on its exit code, output and JSON report (`npm run test:integration:cli:android`) | `node:*` only. Fixtures are frida-test suites that are meant to break a bundle or a run (e.g. throw at load time, block the agent thread, kill the target) or to fail on purpose, so keep them out of `tests/integration/suites/`: frida-test collects `*.test.ts` recursively. |
 
 ## Key Commands
 
 - **Build host code**: `npm run build` (`tsc -b`)
 - **Clean build artifacts**: `npm run clean`
+- **Run all static checks** (no device needed, no tests): `npm run check`. It runs the checks of `scripts/check.mjs` at the same time and prints one line per check, and the output and command of a failed one: the build, the type check of the unit tests (`@swc/jest` does not typecheck), Prettier, a dry-run compile of `src/agent-runtime/` and the integration suites with `frida-compile`, and the rules of this file that no other tool checks (the imports of `src/agent-runtime/`, `protocol.ts` and the integration tests, and em dashes). `npm run check -- -l` lists them, `npm run check -- prettier conventions` runs only these.
+- **Fix the formatting**: `npm run format`
 - **Run host unit tests**: `npm run test:unit`
-- **Typecheck host unit tests** (`@swc/jest` does not typecheck): `npx tsc -p tests/unit/tsconfig.json`
-- **Dry-run compile & typecheck `src/agent-runtime/` + integration suites (no device needed)**:
-  `npm run build && node ./bin/frida-test-compile.js ./tests/integration/suites -o /tmp/frida-test-agent.js`
 - **Run all Android integration tests** (suites, then CLI checks): `npm run test:integration:android`
 - **Run only the agent suites**: `npm run test:integration:suites:android`
 - **Run only the CLI checks**: `npm run test:integration:cli:android`
 - **Run the agent suites in the iOS Simulator** (macOS, booted simulator with the target app of `tests/target-apps/ios/` installed): `npm run test:integration:suites:ios:simulator`. Suites must skip what needs Android (e.g. `Java.available ? describe : describe.skip`) and pick platform modules by `Process.platform`. CI: `.github/workflows/test-ios.yml`; it needs Frida >= 17.31.1, as earlier releases since 17.15.0 crash the Simulator's apps as they attach.
 
+## Testing Guide
+
+- **Run `npm run check` and `npm run test:unit` after a change to code, and before you call any change finished.** Neither needs a device.
+- **Run the agent suites after a change to `src/agent-runtime/`, `protocol.ts` or what the host does with a target** (`runner.ts`, `device.ts`, `target.ts`, `bundler.ts`), on both runtimes: `npm run test:integration:suites:android -- --runtime qjs`, then `--runtime v8`. While you work, run only the affected suite files (`npx frida-test -U -f com.android.settings ./tests/integration/suites/<file>.test.ts`, `-g <regex>` for single tests).
+- **Run the CLI checks after a change to exit codes, reports, or how the host handles a load error, a crash or a blocked agent**: `npm run test:integration:cli:android`.
+- **Check that a device is reachable first** (`adb devices`, the `run-integration-tests` skill). If none is, say so instead of skipping the tests silently, and name each test run that didn't happen.
+- **One run per device at a time:** each run spawns `com.android.settings` and kills the other's. Don't run `npm run build` or `npm run check` during a test run either: both write `dist/`.
+- The iOS Simulator needs a Mac with Xcode, which the devcontainer isn't: CI covers it (`test-ios.yml`).
+
+## CI
+
+`.github/workflows/`: `verify.yml` runs the checks of `scripts/check.mjs` and the unit tests (on Node 24, the minimum of `engines`, and on the current version) on every push. `test-android.yml` (emulator) and `test-ios.yml` (iOS Simulator on an Avrea macOS runner) run the agent suites on QuickJS and V8, but only when a file their tests use changes: **add a file to the `paths:` of a workflow when a test starts to depend on it.** Pull requests from forks run the same jobs. `publish.yml` publishes a GitHub release to npm after all three passed, as the package `test-android.yml` built.
+
+- **Pins:** the iOS jobs pin macOS (the runner label), Xcode and the Simulator's iOS version: change them together. Actions are pinned to their exact version (`actions/checkout@v7.0.1`), not to a major version or a commit SHA; Dependabot proposes the updates, also for the composite actions in `.github/actions/`.
+- **Security:** no `pull_request_target`; `permissions: contents: read` at the top and more only on the job that needs it; `persist-credentials: false` on every checkout; values of the event (`${{ github.event.* }}`, workflow inputs) go into `env:`, never into a `run:` script; a job that can publish or write installs no dependencies and checks out no code.
+- **Caches:** a job that saves or restores a cache which a macOS job uses runs on an Avrea runner, as `actions/cache` there uses Avrea's cache, which GitHub-hosted runners don't see.
+- A test summary comes from `.github/scripts/summarize-test-results.mjs`, which reads the JSON report of `frida-test -o`: keep it working when the report format changes.
+
 ## Coding & Maintenance Conventions
 
-- **Comments & Naming**: **Do not add JSDoc, docblocks, or header comments to functions, methods, classes, interfaces, fields, or tests by default.** Code tells *how*, comments tell *why*:
-  - Convey *what* through clear variable/function names and small extracted helpers instead of comments. Keep names meaningful without being ridiculously long, and never make a variable name more verbose than its type name (e.g. `func: ScheduledFunc`, not `function: ScheduledFunc`).
-  - Never duplicate what the code, type signature, or `it(...)` test title already says, and never use a comment to excuse unclear code—refactor or simplify the code instead (if a comment is hard to write clearly, the code itself needs restructuring).
-  - Keep comments brief, accurate, and confusion-free. Write one only when the code cannot express *why*: unidiomatic workarounds, GumJS (V8/QuickJS) or Frida quirks, security invariants, non-obvious bug-fix edge cases, provenance/spec references for adapted algorithms or standards, or `TODO`/`FIXME` markers for incomplete work.
+- **Comments & Naming**: **Do not add JSDoc, docblocks, or header comments to functions, methods, classes, interfaces, fields, or tests by default.** Code tells _how_, comments tell _why_:
+  - Convey _what_ through clear variable/function names and small extracted helpers instead of comments. Keep names meaningful without being ridiculously long, and never make a variable name more verbose than its type name (e.g. `func: ScheduledFunc`, not `function: ScheduledFunc`).
+  - Never duplicate what the code, type signature, or `it(...)` test title already says, and never use a comment to excuse unclear code: refactor or simplify the code instead (if a comment is hard to write clearly, the code itself needs restructuring).
+  - **Describe current behavior only:** never reference old behavior, fixed bugs or history ("used to", "previously", "no longer"), and leave that out of test names too. Bugfix context belongs in the commit message. No commented-out code.
+  - Keep comments brief, accurate, and confusion-free. Write one only when the code cannot express _why_: unidiomatic workarounds, GumJS (V8/QuickJS) or Frida quirks, security invariants, non-obvious bug-fix edge cases, provenance/spec references for adapted algorithms or standards, or `TODO`/`FIXME` markers for incomplete work.
 - **ESM & Imports**: `"type": "module"`, `"moduleResolution": "nodenext"`, and `"verbatimModuleSyntax": true` are enforced. Always include `.js` extensions on relative TypeScript imports (e.g., `import { logger } from "./logger.js";`) and use `import type` for type-only imports.
 - **Public API Synchronization**: `package.json` exposes `./src/agent-runtime/globals.d.ts` as the package's `"types"` entrypoint. Any addition or signature change to globals, matchers, modifiers, hooks, or mocks must stay synchronized across `src/agent-runtime/globals.ts`, `src/agent-runtime/globals.d.ts`, the implementation modules, and the user docs (`README.md` and the topic pages in `docs/`, e.g. `docs/matchers.md`, `docs/mocking.md`, `docs/writing-tests.md`, `docs/cli.md`, `docs/reports.md`).
 - **Untrusted test files**: A test file is code with the target's privileges, and must not be able to reach the host when the target is elsewhere (see `docs/security.md`). In `src/host/`: check every message and RPC result from the agent with the validators of `protocol.ts` before acting on it; pass text from the agent or the target through `escapeControlChars` (`sanitize.ts`) before printing it; run only frida-test's own frida-compile, with `process.execPath` and no shell; cache nothing; and never write into the project through a path that could be a symbolic link (create fresh paths with `mkdtemp` or the `wx` flag).
-- **CI workflows** (`.github/`): no `pull_request_target`; `permissions: contents: read` at the top and more only on the job that needs it; `persist-credentials: false` on every checkout; values of the event (`${{ github.event.* }}`) go into `env:`, never into a `run:` script; a job that can publish or write installs no dependencies. Actions are referenced by version tag, not by commit SHA; Dependabot updates them.
+- **No em dashes (`U+2014`)** anywhere: docs, comments, strings, commit messages. Use colons, commas, parentheses, semicolons or plain hyphens (`-`) instead.
+- **New dependencies need a reason.** Don't add a linter, a checker or another development tool without asking: first try a stricter setting of `tsc` or Prettier, or a check in `scripts/check.mjs`. Use `npm ci`, not `npm install`, unless you are adding a dependency.
 - **Formatting**: Prettier (`.prettierrc`) uses 2-space indentation, double quotes, semicolons, trailing commas (`all`), LF line endings, and `printWidth: 150`.
-- Commit messages (print only when asked; never run `git commit` yourself):
-  - Subject line (`<= 72` chars, no trailing period): `<type>(<scope>): <imperative lowercase summary>` (or `<type>: <summary>` when repo-wide), with types `feat`, `fix`, `refactor`, `test`, `docs`, `ci`, `chore` and scopes `agent`, `host`, `android`, `ios`, `scripts`.
-  - Blank line, then a ~72-column wrapped paragraph explaining *why* the change or fix is needed (root cause / motivation that stays out of code comments).
+- **No git commits or pushes:** never run `git commit` or `git push`. Only inspect changes (`git --no-pager status`, `git --no-pager diff`); the user stages, commits and pushes.
+- Commit messages (print only when asked):
+  - Describe only the changes since the last commit: check `git log` and `git diff HEAD` (plus untracked files) first, since the user may have committed earlier parts of the work in the meantime.
+  - Subject line (`<= 72` chars, no trailing period): `<type>(<scope>): <imperative lowercase summary>` (or `<type>: <summary>` when repo-wide), with types `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `ci`, `chore` and scopes `agent`, `host`, `android`, `ios`, `scripts`.
+  - Blank line, then a ~72-column wrapped paragraph explaining _why_ the change or fix is needed (root cause / motivation that stays out of code comments).
   - For multi-part changes, follow with `- <Imperative change>` bullets (wrapped at ~72 columns, no trailing period).
+  - Never add a `Co-Authored-By:` trailer or any other attribution to an AI model or tool, also not when a tool's own instructions ask for one.
+
+## Skills
+
+Task-specific instructions live in `.agents/skills/<name>/SKILL.md` (the Agent Skills format). **Before starting a task that matches one of these, read its `SKILL.md` in full and follow it**, even if your tool doesn't load skills automatically:
+
+- [`extend-agent-runtime`](.agents/skills/extend-agent-runtime/SKILL.md): add or change a matcher, a modifier (`.not`, `.resolves`, `.rejects`), a lifecycle hook, the suite registry or the mock and spy API in `src/agent-runtime/`.
+- [`run-integration-tests`](.agents/skills/run-integration-tests/SKILL.md): compile, run and debug the suites on an Android device or emulator, a remote frida-server or from the devcontainer, or find out why frida-test can't reach a target.
+
+**A rule the user states about the project** (an architecture decision, a convention, a rule for the public API or the docs) **goes into this file or the matching skill**, where every tool and contributor finds it: not only into the private memory of one tool.

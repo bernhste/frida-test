@@ -1,6 +1,9 @@
 # Version updates of the npm dependencies and of the actions the workflows use. A cooldown leaves a new version a week
 # to be found out before Dependabot proposes it: compromised releases are usually unpublished within days. Security
 # updates are not delayed by it.
+#
+# The actions are pinned to their exact version, e.g. actions/checkout@v7.0.1. Dependabot proposes each new version in
+# one pull request for all of them, so the pins don't go stale.
 
 version: 2
 updates:
@@ -12,8 +15,14 @@ updates:
       default-days: 7
 
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" is .github/workflows; the composite actions are not part of it
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]

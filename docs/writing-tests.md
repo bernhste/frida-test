@@ -9,12 +9,12 @@ Tests follow the Behavior-Driven Development (BDD) pattern. They use the describ
 - `expect()`: Validates that the actual output matches the expected behavior (see [Matchers](./matchers.md)).
 
 ```typescript
-describe('Classloader', () => {
-  it('should throw an exception if the class is not available.', () => {
+describe("Classloader", () => {
+  it("should throw an exception if the class is not available.", () => {
     expect(() => {
-      ClassLoader.loadSync('badClass')
+      ClassLoader.loadSync("badClass");
     }).toThrow(new Error("Class 'badClass' is not available."));
-  })
+  });
 });
 ```
 
@@ -30,7 +30,7 @@ Use `beforeEach()` / `afterEach()` and `beforeAll()` / `afterAll()` to run code 
 Hooks declared in an outer `describe()` also apply to tests in nested `describe()` blocks. `beforeEach` hooks run outer-to-inner; `afterEach` hooks run inner-to-outer.
 
 ```typescript
-describe('ClassLoader', () => {
+describe("ClassLoader", () => {
   let loader: ClassLoader;
 
   beforeAll(() => {
@@ -49,8 +49,8 @@ describe('ClassLoader', () => {
     loader.destroy();
   });
 
-  it('should load a known class', () => {
-    expect(loader.load('com.example.Foo')).toBeDefined();
+  it("should load a known class", () => {
+    expect(loader.load("com.example.Foo")).toBeDefined();
   });
 });
 ```
@@ -61,14 +61,18 @@ describe('ClassLoader', () => {
 - `describe.only()` / `it.only()` (alias: `test.only()`): runs only the marked suites/tests (and anything nested inside them); every other suite/test is reported as `skipped`.
 
 ```typescript
-describe('ClassLoader', () => {
-  it.skip('is not ready yet', () => { /* ... */ });
-  it.only('is the only thing that runs right now', () => { /* ... */ });
+describe("ClassLoader", () => {
+  it.skip("is not ready yet", () => {
+    /* ... */
+  });
+  it.only("is the only thing that runs right now", () => {
+    /* ... */
+  });
 });
 ```
 
 > [!WARNING]
-> `frida-test` bundles every `*.test.ts` file under the given directories into a single agent with a single test registry. `.only` is evaluated across that whole registry, not just the current file — marking one test `.only` skips every other test in every other file in the run. Treat it as a local, temporary debugging aid and don't commit it.
+> `frida-test` bundles every `*.test.ts` file under the given directories into a single agent with a single test registry. `.only` is evaluated across that whole registry, not just the current file: marking one test `.only` skips every other test in every other file in the run. Treat it as a local, temporary debugging aid and don't commit it.
 
 ## Filtering Tests by Name
 
@@ -84,7 +88,7 @@ frida-test -U -f org.owasp.mastestapp -g "load a known" ./tests
 Every test and hook (`beforeEach`/`afterEach`/`beforeAll`/`afterAll`) fails if it doesn't settle within 5 seconds, so a single hang can't block the rest of the run until the global `-t`/`--timeout` is hit. Override it per test with a third argument to `it()`/`test()`:
 
 ```typescript
-it('finishes a slow native call', async () => {
+it("finishes a slow native call", async () => {
   await someSlowNativeCall();
 }, 15_000); // 15s timeout for this test only
 ```

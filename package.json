@@ -49,6 +49,8 @@
     "build": "tsc -b",
     "watch": "tsc -b --watch",
     "clean": "tsc -b --clean && rimraf dist",
+    "check": "node ./scripts/check.mjs",
+    "format": "prettier --write .",
     "test:unit": "jest",
     "test:integration:android": "npm run test:integration:suites:android && npm run test:integration:cli:android",
     "test:integration:suites:android": "npm run build && npx frida-test -U -f 'com.android.settings' ./tests/integration/suites/",
@@ -69,6 +71,7 @@
     "@types/node": "^26.6.12",
     "frida-java-bridge": "^7.1.0",
     "jest": "^30.5.2",
+    "prettier": "^3.10.3",
     "rimraf": "^6.1.6",
     "typescript": "^7.1.2"
   },

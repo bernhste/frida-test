@@ -23,18 +23,18 @@ With `--reporter ndjson`, `frida-test` writes one JSON object per line to stdout
 
 Every record has a `type`:
 
-| `type` | When | Fields |
-| --- | --- | --- |
-| `run-start` | A run begins; again for every re-run in watch mode | |
-| `plan` | The agent starts its tests (with `--isolate`, once per file) | `suites`: `{ name, tests }` for each suite |
-| `suite-start` | A suite begins | `name` |
-| `test-start` | A test begins | `suite`, `path`, `location` |
-| `output` | The agent logged a line | `level`, `text`; and, if something was running, `suite`, `path`, `step` (`test`, `beforeEach`, `afterEach`, `beforeAll`, `afterAll`) and `location` |
-| `target-output` | A spawned program wrote to stdout or stderr | `pid`, `fd` (1 or 2), `text` |
-| `test` | A test's result | `suite`, `path`, and the test's result fields (`name`, `status`, `durationMs`, and `failureReason`, `error`, `location`, `output` where they apply) |
-| `suite` | A suite finished | `name`, `status`, and its result tree in `result` |
-| `run-end` | The run is over | `total`, `passed`, `failed`, `skipped`, `durationMs`, and `incomplete` and `aborted` for an aborted run |
-| `error` | The run failed as a whole (the agent did not load, the target could not be attached, `-t` was hit) | `message` |
+| `type`          | When                                                                                               | Fields                                                                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run-start`     | A run begins; again for every re-run in watch mode                                                 |                                                                                                                                                     |
+| `plan`          | The agent starts its tests (with `--isolate`, once per file)                                       | `suites`: `{ name, tests }` for each suite                                                                                                          |
+| `suite-start`   | A suite begins                                                                                     | `name`                                                                                                                                              |
+| `test-start`    | A test begins                                                                                      | `suite`, `path`, `location`                                                                                                                         |
+| `output`        | The agent logged a line                                                                            | `level`, `text`; and, if something was running, `suite`, `path`, `step` (`test`, `beforeEach`, `afterEach`, `beforeAll`, `afterAll`) and `location` |
+| `target-output` | A spawned program wrote to stdout or stderr                                                        | `pid`, `fd` (1 or 2), `text`                                                                                                                        |
+| `test`          | A test's result                                                                                    | `suite`, `path`, and the test's result fields (`name`, `status`, `durationMs`, and `failureReason`, `error`, `location`, `output` where they apply) |
+| `suite`         | A suite finished                                                                                   | `name`, `status`, and its result tree in `result`                                                                                                   |
+| `run-end`       | The run is over                                                                                    | `total`, `passed`, `failed`, `skipped`, `durationMs`, and `incomplete` and `aborted` for an aborted run                                             |
+| `error`         | The run failed as a whole (the agent did not load, the target could not be attached, `-t` was hit) | `message`                                                                                                                                           |
 
 `path` holds the names from the suite's top-level `describe()` down to the test. Every test gets exactly one `test` record: those that ran when they finish, and the others (skipped, filtered out, or not run because their `describe()` failed or the run was aborted) when their suite finishes.
 

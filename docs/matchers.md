@@ -4,34 +4,34 @@
 
 `expect(actualValue)` returns a `Matchers` object which we can use to test for the expected value. Use the following functions to do that:
 
-| Matcher | Description |
-| --- | --- |
-| `.toBe(value)` | Strict equality (`===`) |
-| `.toEqual(value)` | Deep equality; properties whose value is `undefined` are ignored |
-| `.toBeTruthy()` | Value is truthy |
-| `.toBeFalsy()` | Value is falsy |
-| `.toBeNull()` | Value is strictly `null` |
-| `.toBeDefined()` | Value is not `undefined` |
-| `.toBeUndefined()` | Value is `undefined` |
-| `.toBeNaN()` | Value is `NaN` |
-| `.toBeGreaterThan(value)` | Numeric value is greater than `value` |
-| `.toBeGreaterThanOrEqual(value)` | Numeric value is greater than or equal to `value` |
-| `.toBeLessThan(value)` | Numeric value is less than `value` |
-| `.toBeLessThanOrEqual(value)` | Numeric value is less than or equal to `value` |
-| `.toBeCloseTo(value, numDigits?)` | Numeric value is within `10^-numDigits / 2` of `value` (`numDigits` defaults to `2`) |
-| `.toBeInstanceOf(Class)` | Value is an `instanceof Class` |
-| `.toHaveLength(value)` | Value has a numeric `.length` equal to `value` |
-| `.toMatch(expected)` | String contains the substring `expected`, or matches the `RegExp` `expected` |
-| `.toHaveProperty(keyPath, value?)` | Value has a property at `keyPath` (a dot path like `"a.b.0"` or an array like `["a", "b", 0]`); checked with deep equality against `value` when given |
-| `.toMatchObject(value)` | Value recursively contains at least the properties in `value` (deep subset match); arrays must match length-for-length |
-| `.toContain(value)` | Array, `Set`, or string contains `value` (array/`Set` items compared with `===`) |
-| `.toContainEqual(value)` | Array or `Set` contains an item deeply equal to `value` |
-| `.toThrow(errorMatch?)` | Function throws; `errorMatch` can be a substring, a `RegExp` matched against the message, an `Error` instance (message equality only), or an `Error` class (`instanceof` check) |
-| `.toHaveBeenCalled()` | Mock/spy was called at least once |
-| `.toHaveBeenCalledTimes(count)` | Mock/spy was called exactly `count` times |
-| `.toHaveBeenCalledWith(...expected)` | Mock/spy was called (at any point) with the expected arguments |
-| `.toHaveBeenLastCalledWith(...expected)` | Mock/spy's most recent call had the expected arguments |
-| `.toHaveBeenNthCalledWith(n, ...expected)` | Mock/spy's `n`th call (1-indexed) had the expected arguments |
+| Matcher                                    | Description                                                                                                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.toBe(value)`                             | Strict equality (`===`)                                                                                                                                                         |
+| `.toEqual(value)`                          | Deep equality; properties whose value is `undefined` are ignored                                                                                                                |
+| `.toBeTruthy()`                            | Value is truthy                                                                                                                                                                 |
+| `.toBeFalsy()`                             | Value is falsy                                                                                                                                                                  |
+| `.toBeNull()`                              | Value is strictly `null`                                                                                                                                                        |
+| `.toBeDefined()`                           | Value is not `undefined`                                                                                                                                                        |
+| `.toBeUndefined()`                         | Value is `undefined`                                                                                                                                                            |
+| `.toBeNaN()`                               | Value is `NaN`                                                                                                                                                                  |
+| `.toBeGreaterThan(value)`                  | Numeric value is greater than `value`                                                                                                                                           |
+| `.toBeGreaterThanOrEqual(value)`           | Numeric value is greater than or equal to `value`                                                                                                                               |
+| `.toBeLessThan(value)`                     | Numeric value is less than `value`                                                                                                                                              |
+| `.toBeLessThanOrEqual(value)`              | Numeric value is less than or equal to `value`                                                                                                                                  |
+| `.toBeCloseTo(value, numDigits?)`          | Numeric value is within `10^-numDigits / 2` of `value` (`numDigits` defaults to `2`)                                                                                            |
+| `.toBeInstanceOf(Class)`                   | Value is an `instanceof Class`                                                                                                                                                  |
+| `.toHaveLength(value)`                     | Value has a numeric `.length` equal to `value`                                                                                                                                  |
+| `.toMatch(expected)`                       | String contains the substring `expected`, or matches the `RegExp` `expected`                                                                                                    |
+| `.toHaveProperty(keyPath, value?)`         | Value has a property at `keyPath` (a dot path like `"a.b.0"` or an array like `["a", "b", 0]`); checked with deep equality against `value` when given                           |
+| `.toMatchObject(value)`                    | Value recursively contains at least the properties in `value` (deep subset match); arrays must match length-for-length                                                          |
+| `.toContain(value)`                        | Array, `Set`, or string contains `value` (array/`Set` items compared with `===`)                                                                                                |
+| `.toContainEqual(value)`                   | Array or `Set` contains an item deeply equal to `value`                                                                                                                         |
+| `.toThrow(errorMatch?)`                    | Function throws; `errorMatch` can be a substring, a `RegExp` matched against the message, an `Error` instance (message equality only), or an `Error` class (`instanceof` check) |
+| `.toHaveBeenCalled()`                      | Mock/spy was called at least once                                                                                                                                               |
+| `.toHaveBeenCalledTimes(count)`            | Mock/spy was called exactly `count` times                                                                                                                                       |
+| `.toHaveBeenCalledWith(...expected)`       | Mock/spy was called (at any point) with the expected arguments                                                                                                                  |
+| `.toHaveBeenLastCalledWith(...expected)`   | Mock/spy's most recent call had the expected arguments                                                                                                                          |
+| `.toHaveBeenNthCalledWith(n, ...expected)` | Mock/spy's `n`th call (1-indexed) had the expected arguments                                                                                                                    |
 
 > [!NOTE]
 > `frida-test` tests itself. So for examples of all matchers and more, have a look at the `*.test.ts` files located in the [test folder](../tests/).
@@ -44,15 +44,15 @@ When a matcher that compares two values fails (`toBe`, `toEqual`, `toMatch`, `to
 
 ## Modifiers
 
-| Modifier | Description |
-| --- | --- |
-| `.not` | Inverts the assertion result, e.g. `expect(2 + 2).not.toBe(5)` |
-| `.resolves` | Unwraps a resolved promise so a matcher applies to its value; the assertion must be `await`ed. The received value must actually be a `Promise` - it fails otherwise |
-| `.rejects` | Unwraps a rejected promise so a matcher applies to its reason; the assertion must be `await`ed. The received value must actually be a `Promise` - it fails otherwise |
+| Modifier    | Description                                                                                                                                                          |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.not`      | Inverts the assertion result, e.g. `expect(2 + 2).not.toBe(5)`                                                                                                       |
+| `.resolves` | Unwraps a resolved promise so a matcher applies to its value; the assertion must be `await`ed. The received value must actually be a `Promise` - it fails otherwise  |
+| `.rejects`  | Unwraps a rejected promise so a matcher applies to its reason; the assertion must be `await`ed. The received value must actually be a `Promise` - it fails otherwise |
 
 ```typescript
-await expect(fetchUser(1)).resolves.toEqual({ id: 1, name: 'Ada' });
-await expect(fetchUser(-1)).rejects.toThrow('not found');
+await expect(fetchUser(1)).resolves.toEqual({ id: 1, name: "Ada" });
+await expect(fetchUser(-1)).rejects.toThrow("not found");
 
 // modifiers compose:
 await expect(fetchUser(1)).resolves.not.toBeNull();

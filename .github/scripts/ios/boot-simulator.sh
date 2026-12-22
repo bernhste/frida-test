@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# e.g. 26.5; without it, the newest iOS runtime
+version="${IOS_SIMULATOR_VERSION:-}"
 devices="$(xcrun simctl list devices available -j)"
 # Key format: com.apple.CoreSimulator.SimRuntime.iOS-26-2
-udid="$(jq -r '[.devices | to_entries[] | select(.key | test("\\.iOS-[0-9-]+$"))]
+udid="$(jq -r --arg version "${version//./-}" '[.devices | to_entries[] | select(.key | test("\\.iOS-[0-9-]+$"))
+  | select($version == "" or (.key | endswith(".iOS-" + $version)))]
   | sort_by(.key | capture("\\.iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)) | reverse
   | [.[].value[]] | (map(select(.name | startswith("iPhone"))) + .) | first | .udid' <<<"$devices")"
 if [ -z "$udid" ] || [ "$udid" = "null" ]; then
-  echo "No available iOS simulator" >&2
+  echo "No available iOS ${version:-} simulator; available runtimes:" >&2
+  xcrun simctl list runtimes >&2
   exit 1
 fi
 
