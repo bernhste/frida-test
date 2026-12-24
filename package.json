@@ -1,6 +1,6 @@
 {
   "name": "frida-test",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "type": "module",
   "license": "GPL-3.0-only",
   "homepage": "https://github.com/bernhste/frida-test/blob/main/README.md",
@@ -60,7 +60,7 @@
   },
   "dependencies": {
     "chalk": "^6.0.1",
-    "frida": "^17.32.1",
+    "frida": "^17.32.3",
     "frida-compile": "^19.1.0"
   },
   "devDependencies": {
@@ -82,6 +82,6 @@
   "allowScripts": {
     "@parcel/watcher": false,
     "@swc/core": false,
-    "frida@17.32.1": true
+    "frida@17.32.3": true
   }
 }
