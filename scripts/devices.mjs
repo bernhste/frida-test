@@ -44,8 +44,20 @@ const REACHABLE_TIMEOUT_MS = 2000;
 const WEBDRIVER_TIMEOUT_MS = 60_000;
 const GADGET_CLOSE_TIMEOUT_MS = 5000;
 const GADGET_OPEN_TIMEOUT_MS = 30_000;
+const GADGET_RPC_TIMEOUT_MS = 5000;
+const APP_STOP_TIMEOUT_MS = 10_000;
+const APP_NOT_RUNNING = 1;
 const IOS_APP = process.env.FRIDA_TEST_APP ?? "org.frida-test.target";
-const SPRINGBOARD = "com.apple.springboard";
+// Runs in the app of a Gadget, with C functions only: GumJS has no ObjC bridge of its own.
+const READ_BUNDLE_ID = `
+  const call = (name, result, types, ...args) => new NativeFunction(Module.getGlobalExportByName(name), result, types)(...args);
+  rpc.exports.bundleId = () => {
+    const id = call("CFBundleGetIdentifier", "pointer", ["pointer"], call("CFBundleGetMainBundle", "pointer", []));
+    const text = Memory.alloc(256);
+    const kCFStringEncodingUTF8 = 0x08000100;
+    return call("CFStringGetCString", "bool", ["pointer", "pointer", "long", "uint32"], id, text, 256, kCFStringEncodingUTF8) ? text.readUtf8String() : null;
+  };
+`;
 const LOCAL_SIMULATOR = {
   name: "local-simulator",
   platform: "ios",
@@ -178,15 +190,59 @@ function capture(command, env = {}) {
   });
 }
 
-async function waitForPort(address, open, timeoutMs) {
+async function waitUntil(condition, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if ((await portOpen(address)) === open) {
+    if (await condition()) {
       return true;
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return false;
+}
+
+// "unresponsive" isn't "closed": iOS freezes the socket of a suspended app, which keeps the port but answers nothing.
+function gadgetState(address) {
+  const [host, port] = address.split(":");
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port: Number(port) });
+    const done = (state) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(state);
+    };
+    const timer = setTimeout(() => done("unresponsive"), REACHABLE_TIMEOUT_MS);
+    socket.once("connect", () => {
+      socket.write(
+        `GET /ws HTTP/1.1\r\nHost: ${address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+      );
+    });
+    socket.once("data", () => done("open"));
+    socket.once("error", () => done("closed"));
+    socket.once("close", () => done("closed"));
+  });
+}
+
+async function gadgetBundleId(address) {
+  const { default: frida } = await import("frida");
+  const cancellable = new frida.Cancellable();
+  const timer = setTimeout(() => cancellable.cancel(), GADGET_RPC_TIMEOUT_MS);
+  const manager = frida.getDeviceManager();
+  let session;
+  try {
+    const remote = await manager.addRemoteDevice(address, {}, cancellable);
+    session = await remote.attach("Gadget", {}, cancellable);
+    const script = await session.createScript(READ_BUNDLE_ID, {}, cancellable);
+    await script.load(cancellable);
+    return await script.exports.bundleId(cancellable);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    await session?.detach().catch(() => {});
+    await manager.removeRemoteDevice(address).catch(() => {});
+  }
 }
 
 function runtimesOf(device) {
@@ -220,7 +276,7 @@ async function unreachableReason(device, { appium, noRestart } = {}) {
     return state === "device" ? null : `the adb server has no device ${device.serial}`;
   }
   if (noRestart) {
-    return (await portOpen(device.address)) ? null : "no Frida Gadget answers: open the app";
+    return (await gadgetState(device.address)) === "open" ? null : "no Frida Gadget answers: open the app";
   }
   if (device.local || appium) {
     return null;
@@ -252,7 +308,7 @@ async function openAppSession(device, appium) {
     return {
       terminate: (bundleId) => execute("mobile: terminateApp", [{ bundleId }]),
       activate: (bundleId) => execute("mobile: activateApp", [{ bundleId }]),
-      activeBundleId: async () => (await execute("mobile: activeAppInfo", [])).bundleId,
+      state: (bundleId) => execute("mobile: queryAppState", [{ bundleId }]),
       close: () => webDriver(appium, "DELETE", `/session/${sessionId}`),
     };
   }
@@ -261,9 +317,31 @@ async function openAppSession(device, appium) {
   return {
     terminate: (bundleId) => webDriver(agent, "POST", `/session/${sessionId}/wda/apps/terminate`, { bundleId }),
     activate: (bundleId) => webDriver(agent, "POST", `/session/${sessionId}/wda/apps/activate`, { bundleId }),
-    activeBundleId: async () => (await webDriver(agent, "GET", "/wda/activeAppInfo")).bundleId,
+    state: (bundleId) => webDriver(agent, "POST", `/session/${sessionId}/wda/apps/state`, { bundleId }),
     close: () => webDriver(agent, "DELETE", `/session/${sessionId}`),
   };
+}
+
+async function stopIosApp(session, bundleId) {
+  await waitUntil(async () => {
+    await session.terminate(bundleId).catch(() => {});
+    return (await session.state(bundleId).catch(() => APP_NOT_RUNNING)) <= APP_NOT_RUNNING;
+  }, APP_STOP_TIMEOUT_MS);
+}
+
+// Every app with Frida Gadget listens on the same port, e.g. a target app of frooky, also when it is in the background.
+async function freeGadgetPort(session, address, log) {
+  const stopped = [];
+  while (!(await waitUntil(async () => (await gadgetState(address)) === "closed", GADGET_CLOSE_TIMEOUT_MS))) {
+    const holder = await gadgetBundleId(address);
+    if (!holder || stopped.includes(holder)) {
+      const reason = (await gadgetState(address)) === "unresponsive" ? "doesn't answer, probably as a suspended app holds it" : "stays open";
+      throw new Error(`The port of Frida Gadget at ${address} ${reason}: close ${holder ?? "the app that holds it"} on the device`);
+    }
+    say(log, `Closing ${holder}, which holds the port of Frida Gadget`);
+    await stopIosApp(session, holder);
+    stopped.push(holder);
+  }
 }
 
 async function restartIosApp(device, { appium }, log) {
@@ -271,23 +349,15 @@ async function restartIosApp(device, { appium }, log) {
     // prints e.g. `org.frida-test.target: 12345`
     device.pid = (await capture(["xcrun", "simctl", "launch", "--terminate-running-process", "booted", IOS_APP])).trim().split(" ").pop();
     if (!/^\d+$/.test(device.pid)) {
-      throw new Error(`${IOS_APP} did not launch in the booted Simulator (\`make build GADGET=1 && make install\` in tests/target-apps/ios/)`);
+      throw new Error(
+        `${IOS_APP} did not launch in the booted Simulator (\`make build GADGET=1 && make install GADGET=1\` in tests/target-apps/ios/)`,
+      );
     }
   } else {
     const session = await openAppSession(device, appium);
     try {
-      await session.terminate(IOS_APP).catch(() => {});
-      if (!(await waitForPort(device.address, false, GADGET_CLOSE_TIMEOUT_MS))) {
-        // Every app with Frida Gadget listens on the same port, e.g. a target app of frooky.
-        const active = await session.activeBundleId();
-        if (active && active !== IOS_APP && active !== SPRINGBOARD) {
-          say(log, `Closing ${active}, which holds the port of Frida Gadget`);
-          await session.terminate(active);
-        }
-        if (!(await waitForPort(device.address, false, GADGET_CLOSE_TIMEOUT_MS))) {
-          throw new Error(`The port of Frida Gadget at ${device.address} stays open: close the app that holds it`);
-        }
-      }
+      await stopIosApp(session, IOS_APP);
+      await freeGadgetPort(session, device.address, log);
       await session.activate(IOS_APP);
     } finally {
       await session.close().catch(() => {});
@@ -296,8 +366,10 @@ async function restartIosApp(device, { appium }, log) {
   if (device.attach) {
     return;
   }
-  if (!(await waitForPort(device.address, true, GADGET_OPEN_TIMEOUT_MS))) {
-    throw new Error(`${IOS_APP} does not listen at ${device.address}: is it installed, and built with GADGET=1 (tests/target-apps/ios/)?`);
+  if (!(await waitUntil(async () => (await gadgetState(device.address)) === "open", GADGET_OPEN_TIMEOUT_MS))) {
+    throw new Error(
+      `${IOS_APP} does not listen at ${device.address}: is it built and installed with GADGET=1, and with GADGET_ADDRESS=0.0.0.0 for another machine (tests/target-apps/ios/)?`,
+    );
   }
 }
 
@@ -413,10 +485,18 @@ async function main() {
   const devices = options.localSimulator ? [] : await loadDevices();
 
   if (options.command === "list") {
-    const reasons = await Promise.all(devices.map((device) => unreachableReason(device, options)));
+    const states = await Promise.all(
+      devices.map(async (device) => {
+        const reason = await unreachableReason(device, options);
+        if (reason) {
+          return `offline (${reason})`;
+        }
+        // `test` starts the app, so a closed Gadget is no problem.
+        return device.platform === "ios" ? `ready (Gadget: ${await gadgetState(device.address)})` : "ready";
+      }),
+    );
     devices.forEach((device, index) => {
-      const state = reasons[index] ? `offline (${reasons[index]})` : "ready";
-      console.log(`${device.name.padEnd(16)} ${`${device.platform} ${device.kind}`.padEnd(18)} ${device.label.padEnd(48)} ${state}`);
+      console.log(`${device.name.padEnd(16)} ${`${device.platform} ${device.kind}`.padEnd(18)} ${device.label.padEnd(48)} ${states[index]}`);
     });
     return;
   }

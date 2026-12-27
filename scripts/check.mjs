@@ -25,7 +25,11 @@ const AGENT_RUNTIME_PACKAGES = ["frida-test/protocol.js"];
 
 const CHECKS = {
   build: { about: "compile src/host/ (tsc -b)", command: ["npx", "tsc", "-b"] },
-  "typecheck-tests": { about: "type check tests/unit/, which @swc/jest runs unchecked", command: ["npx", "tsc", "-p", "tests/unit/tsconfig.json"] },
+  "typecheck-tests": {
+    about: "type check tests/unit/, which @swc/jest runs unchecked",
+    after: "build",
+    command: ["npx", "tsc", "-p", "tests/unit/tsconfig.json"],
+  },
   prettier: { about: "formatting of all files (npm run format fixes it)", command: ["npx", "prettier", "--check", "."] },
   conventions: { about: "rules of AGENTS.md that no other tool checks: runtime boundaries and em dashes", run: checkConventions },
   "compile-suites": {

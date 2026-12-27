@@ -344,6 +344,30 @@ describe("TestRunner", () => {
   });
 
   describe("reload", () => {
+    async function reloadWithNewScript() {
+      const { runner, session, destroyed: oldDestroyed } = setup();
+      const { script, destroyed: newDestroyed } = setup();
+      await runner.initialize();
+      session.createScript.mockResolvedValueOnce(script);
+      return { runner, script, oldDestroyed, newDestroyed };
+    }
+
+    it("ignores that the unloaded script is destroyed while the new one loads or runs", async () => {
+      const { runner, script, oldDestroyed } = await reloadWithNewScript();
+      script.load.mockImplementationOnce(async () => oldDestroyed.emit());
+      await runner.reload("BUNDLE2");
+      const run = runner.runTests();
+      oldDestroyed.emit();
+      expect(await run).toEqual(summary);
+    });
+
+    it("still throws when the new script is destroyed unexpectedly", async () => {
+      const { runner, newDestroyed } = await reloadWithNewScript();
+      await runner.reload("BUNDLE2");
+      newDestroyed.emit();
+      await expect(runner.runTests()).rejects.toThrow(/destroyed unexpectedly/);
+    });
+
     it("requires initialize() first", async () => {
       await expect(setup().runner.reload("BUNDLE2")).rejects.toThrow(/not initialized/);
     });
@@ -635,6 +659,16 @@ describe("TestRunner", () => {
       await runner.initialize();
       await runner.runTests();
       expect(script.exports.runTests).toHaveBeenCalledWith(true, { acknowledgeSteps: true, testNamePattern: "ssl" });
+    });
+
+    it("passes the timeout factor to the agent, also after a reload", async () => {
+      const { runner, script } = setup({ options: { timeoutFactor: 1.5 } });
+      await runner.initialize();
+      await runner.runTests();
+      await runner.reload("BUNDLE 2");
+      await runner.runTests();
+      const call = [true, { acknowledgeSteps: true, timeoutFactor: 1.5 }];
+      expect(script.exports.runTests.mock.calls).toEqual([call, call]);
     });
 
     it("still prints what the agent logs", async () => {

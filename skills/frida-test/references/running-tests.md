@@ -46,6 +46,7 @@ FRIDA_DEVICE=emulator-5554 frida-test -f org.owasp.mastestapp ./tests/android
 | `--runtime <qjs\|v8>` | The JavaScript runtime of the agent (default: QuickJS)                                                  |
 | `-d <s>`              | Wait this many seconds (e.g. `0.5`) before the tests start. A last resort: prefer a wait in `beforeAll` |
 | `-t <s>`              | Abort the run after this many seconds (default: `600`)                                                  |
+| `--timeout-factor 4`  | Multiply the timeouts of all tests and hooks on a slow machine. Also `FRIDA_TEST_TIMEOUT_FACTOR=4`      |
 | `--kill-on-exit`      | Kill the spawned target when the run is over                                                            |
 | `-w`                  | Watch mode: re-run on changes in the same process. Runs until stopped, so not for a run you wait for    |
 | `-k`                  | Keep the compiled agent in `.frida-test-cache/` to inspect it                                           |

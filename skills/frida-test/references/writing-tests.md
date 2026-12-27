@@ -76,4 +76,4 @@ When the target already runs, `fridaTest.resume()` resolves right away.
 
 ## Timeouts
 
-A test or hook that doesn't settle within 5 seconds fails. The third argument of `it()` sets another limit for one test. The limit can only fire while the agent's thread is free: a test that blocks the thread is reported by the host as timed out, and ends the run (see [results](./results.md#aborted-runs)).
+A test or hook that doesn't settle within 5 seconds fails. The third argument of `it()` sets another limit for one test. `--timeout-factor <n>` multiplies all of these limits for a slow machine, but not a test's own waiting loops. The limit can only fire while the agent's thread is free: a test that blocks the thread is reported by the host as timed out, and ends the run (see [results](./results.md#aborted-runs)).

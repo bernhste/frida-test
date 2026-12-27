@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const cliPath = path.join(repoRoot, "bin", "frida-test.js");
 const fixture = path.join("tests", "integration", "cli", "fixtures", "reporting", "reporting.test.ts");
+const timeoutFactorDir = path.join("tests", "integration", "cli", "fixtures", "timeout-factor");
 const targetArgs = process.argv.slice(2);
 const RUN_TIMEOUT_MS = 120_000;
 
@@ -21,7 +22,7 @@ async function runCli(args, env = {}) {
     const child = spawn(process.execPath, [cliPath, ...targetArgs, "-o", outPath, ...args], {
       cwd: repoRoot,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, FRIDA_TEST_REPORTER: "", FORCE_COLOR: "0", ...env },
+      env: { ...process.env, FRIDA_TEST_REPORTER: "", FRIDA_TEST_TIMEOUT_FACTOR: "", FORCE_COLOR: "0", ...env },
     });
     let stdout = "";
     let stderr = "";
@@ -177,6 +178,31 @@ const cases = [
         const rejected = await runCli([fixture, ...args], env).catch((error) => error);
         assert.ok(rejected instanceof Error, `${source}=short must not run the tests`);
         assert.ok(cliOutput.includes(`Invalid ${source} "short": must be one of pretty, ndjson, failures`), `the error names ${source}`);
+      }
+    },
+  ],
+  [
+    "--timeout-factor and FRIDA_TEST_TIMEOUT_FACTOR multiply a test's timeout, also with --isolate and -g",
+    async () => {
+      for (const [args, env, timeoutMs] of [
+        [[], {}, 100],
+        [["--timeout-factor", "1.5"], { FRIDA_TEST_TIMEOUT_FACTOR: "10" }, 150],
+      ]) {
+        const { code, report } = await runCli([timeoutFactorDir, ...args], env);
+        assert.equal(code, 1, "expected exit code 1: the test takes longer than its timeout");
+        const slow = findTest(report, "takes 200 ms");
+        assert.equal(slow.failureReason, "timeout");
+        assert.equal(slow.error.message, `Test "takes 200 ms" timed out after ${timeoutMs}ms`);
+      }
+
+      for (const [args, env] of [
+        [["--timeout-factor", "10"], {}],
+        [[], { FRIDA_TEST_TIMEOUT_FACTOR: "10" }],
+        [["--isolate", "-g", "takes 200 ms", "--timeout-factor", "10"], {}],
+      ]) {
+        const { code, report } = await runCli([timeoutFactorDir, ...args], env);
+        assert.equal(code, 0, `expected exit code 0 with ${JSON.stringify({ args, env })}`);
+        assert.equal(findTest(report, "takes 200 ms").status, "passed");
       }
     },
   ],

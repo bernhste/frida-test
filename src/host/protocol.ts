@@ -181,6 +181,7 @@ export interface RunOptions {
   // Wait for host step-ack before each step so a crash cannot lose the preceding step-started message.
   acknowledgeSteps?: boolean;
   testNamePattern?: string;
+  timeoutFactor?: number;
 }
 
 export interface RunAbort {

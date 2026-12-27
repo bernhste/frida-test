@@ -30,6 +30,7 @@ const usage = `
   Device, target and session options work as in frida's CLI (frida-tools), including the environment variables
   FRIDA_DEVICE, FRIDA_HOST, FRIDA_CERTIFICATE, FRIDA_ORIGIN, FRIDA_TOKEN and FRIDA_DEVICE_OPTIONS.
   FRIDA_TEST_REPORTER sets the reporter when --reporter isn't given.
+  FRIDA_TEST_TIMEOUT_FACTOR sets the timeout factor when --timeout-factor isn't given.
   FRIDA_TEST_WATCHDOG_GRACE_MS sets how long past a step's timeout the agent may stay silent before it counts as
   blocked (default: 5000).
 
@@ -73,6 +74,8 @@ const usage = `
                                     record per line to stdout, and prints for people to stderr (default: pretty, or
                                     $FRIDA_TEST_REPORTER)
     -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables)
+    --timeout-factor <number>       Multiply the timeouts of all tests and hooks, e.g. 4 or 1.5 on a slow machine; not
+                                    -t (default: 1, or $FRIDA_TEST_TIMEOUT_FACTOR)
     -d, --delay <s>                 Start running the test suites after this many seconds, e.g. 0.5 (default: 0)
     --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
     -k, --keep-bundle               Keep the generated agent bundle in .frida-test-cache/

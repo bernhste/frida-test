@@ -26,6 +26,8 @@ type NodeKind = "describe" | "it";
 type NodeMode = "skip" | "only";
 
 const DEFAULT_TEST_TIMEOUT_MS = 5000;
+// The largest delay that the timers of the agent and the host's watchdog both support.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface DescribeFn {
   (name: string, fn: TestFn): void;
@@ -171,6 +173,7 @@ function toFailure(err: unknown): Failure {
 let emitMessage: (message: AgentMessage) => void = () => {};
 let currentSuite: string | undefined;
 let acknowledgeSteps = false;
+let timeoutFactor = 1;
 
 const STEP_ACK: HostMessage["type"] = "step-ack";
 
@@ -195,6 +198,10 @@ async function announceStep(step: StepKind, path: string[], timeoutMs: number, l
   await acknowledged;
 }
 
+function effectiveTimeoutMs(timeoutMs: number = DEFAULT_TEST_TIMEOUT_MS): number {
+  return Math.min(Math.max(Math.round(timeoutMs * timeoutFactor), 1), MAX_TIMER_MS);
+}
+
 function withTimeout<T>(fn: () => T | Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new TimeoutError(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
@@ -214,10 +221,11 @@ function withTimeout<T>(fn: () => T | Promise<T>, timeoutMs: number, label: stri
 }
 
 async function runSetupHooks(hooks: HookFn[], step: StepKind, path: string[], location?: SourceLocation): Promise<Failure | undefined> {
+  const timeoutMs = effectiveTimeoutMs();
   for (const hook of hooks) {
     try {
-      await announceStep(step, path, DEFAULT_TEST_TIMEOUT_MS, location);
-      await withTimeout(hook, DEFAULT_TEST_TIMEOUT_MS, "Hook");
+      await announceStep(step, path, timeoutMs, location);
+      await withTimeout(hook, timeoutMs, "Hook");
     } catch (err) {
       return toFailure(err);
     }
@@ -227,10 +235,11 @@ async function runSetupHooks(hooks: HookFn[], step: StepKind, path: string[], lo
 
 async function runTeardownHooks(hooks: HookFn[], step: StepKind, path: string[], location?: SourceLocation): Promise<Failure | undefined> {
   let firstFailure: Failure | undefined;
+  const timeoutMs = effectiveTimeoutMs();
   for (const hook of hooks) {
     try {
-      await announceStep(step, path, DEFAULT_TEST_TIMEOUT_MS, location);
-      await withTimeout(hook, DEFAULT_TEST_TIMEOUT_MS, "Hook");
+      await announceStep(step, path, timeoutMs, location);
+      await withTimeout(hook, timeoutMs, "Hook");
     } catch (err) {
       firstFailure ??= toFailure(err);
     }
@@ -456,7 +465,7 @@ async function runNode(
     result = { name: node.name, status: "failed", durationMs: 0, ...beforeEachFailure };
     counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
   } else {
-    const timeoutMs = node.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
+    const timeoutMs = effectiveTimeoutMs(node.timeoutMs);
     try {
       await announceStep("test", path, timeoutMs, node.location);
       await withTimeout(node.fn, timeoutMs, `Test "${node.name}"`);
@@ -495,12 +504,14 @@ export async function runTests(
   emitMessage = emit;
   currentSuite = undefined;
   acknowledgeSteps = options.acknowledgeSteps === true;
+  timeoutFactor = options.timeoutFactor ?? 1;
   try {
     return await runAll(nodes, emit, options.testNamePattern);
   } finally {
     emitMessage = () => {};
     currentSuite = undefined;
     acknowledgeSteps = false;
+    timeoutFactor = 1;
   }
 }
 

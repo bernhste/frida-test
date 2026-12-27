@@ -36,6 +36,7 @@ export interface TestRunnerOptions {
   session?: SessionOptions;
   watchdogGraceMs?: number;
   testNamePattern?: string;
+  timeoutFactor?: number;
   onEvent?: (event: RunEvent) => void;
   printSuite?: (suite: TestSuiteResult) => void;
   printOutput?: boolean;
@@ -68,6 +69,7 @@ async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boo
 export class TestRunner {
   private session?: Session;
   private script?: Script;
+  private readonly unloadedScripts = new WeakSet<Script>();
   private initialized = false;
   private readonly results: TestSuiteResult[] = [];
   private fatalError?: Error;
@@ -123,6 +125,7 @@ export class TestRunner {
       if (this.options.printOutput !== false) printLog(level, safeText);
     };
     script.destroyed.connect(() => {
+      if (this.unloadedScripts.has(script)) return;
       this.fatalError ??= new Error("Script was destroyed unexpectedly");
       if (this.activeRun && this.crashReportTimer === undefined) {
         this.crashReportTimer = setTimeout(
@@ -133,10 +136,16 @@ export class TestRunner {
     });
     await script.load();
     if (this.fatalError !== undefined) {
-      await script.unload().catch(() => {});
+      await this.unloadScript(script).catch(() => {});
       throw this.fatalError;
     }
     return script;
+  }
+
+  // Frida can emit script.destroyed after unload() resolved, when the next script already runs.
+  private async unloadScript(script: Script): Promise<void> {
+    this.unloadedScripts.add(script);
+    await script.unload();
   }
 
   async initialize(bundle: string = this.agentBundle): Promise<void> {
@@ -177,7 +186,7 @@ export class TestRunner {
 
     if (this.script) {
       try {
-        await this.script.unload();
+        await this.unloadScript(this.script);
       } catch (error) {
         logger.warn(`Failed to unload previous script: ${(error as Error).message}`);
       }
@@ -207,6 +216,7 @@ export class TestRunner {
     });
     const runOptions: RunOptions = { acknowledgeSteps: true };
     if (this.options.testNamePattern !== undefined) runOptions.testNamePattern = this.options.testNamePattern;
+    if (this.options.timeoutFactor !== undefined) runOptions.timeoutFactor = this.options.timeoutFactor;
     const rpc = Promise.resolve(this.script.exports.runTests(this.verbose, runOptions) as Promise<RunSummary>);
     // Suppress unhandled rejection if aborted wins Promise.race.
     rpc.catch(() => {});
@@ -339,7 +349,7 @@ export class TestRunner {
     this.endRun();
     if (this.script) {
       try {
-        await this.script.unload();
+        await this.unloadScript(this.script);
       } catch (error) {
         logger.warn(`Failed to unload script: ${(error as Error).message}`);
       }

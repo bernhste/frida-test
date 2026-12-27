@@ -93,6 +93,8 @@ it("finishes a slow native call", async () => {
 }, 15_000); // 15s timeout for this test only
 ```
 
+On a slow machine, e.g. in CI, multiply these timeouts instead of changing the tests: `--timeout-factor 4` or `FRIDA_TEST_TIMEOUT_FACTOR=4` turns the 5 seconds into 20 and the 15 seconds above into 60. The factor applies to every test and hook. It doesn't change `-t`/`--timeout`, which limits the whole run, or what a test waits for in its own code, such as a polling loop with its own limit.
+
 That timeout is enforced inside the target, so it can only fire while the agent's JavaScript thread is free. A test that blocks the thread (a synchronous endless loop, a native call that never returns) is caught by the host instead: if the agent sends nothing for 5 seconds past a step's timeout, `frida-test` reports that test (or hook) as failed with `failureReason: "timeout"`, reports every test after it as not run (`failureReason: "incomplete"`), and ends the run. Because a blocked thread also blocks any agent loaded later, the target is of no further use: a spawned target is killed, and `frida-test` detaches from an attached one. The environment variable `FRIDA_TEST_WATCHDOG_GRACE_MS` changes the 5 seconds: lower it only for tests whose steps answer fast, as a target that is merely slow is then reported as blocked.
 
 ## Crashes

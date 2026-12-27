@@ -17,6 +17,7 @@ The device, target and session options are those of Frida's own CLI with the tes
 | `FRIDA_CERTIFICATE`, `FRIDA_ORIGIN`, `FRIDA_TOKEN` | Defaults for `--certificate`, `--origin` and `--token`                                                                                                               |
 | `FRIDA_DEVICE_OPTIONS`                             | Device options, as with `--device-option`, separated by spaces (shell quoting applies)                                                                               |
 | `FRIDA_TEST_REPORTER`                              | The reporter (`pretty`, `ndjson` or `failures`) to use when `--reporter` is not given                                                                                |
+| `FRIDA_TEST_TIMEOUT_FACTOR`                        | The factor to multiply the timeouts of tests and hooks by when `--timeout-factor` is not given                                                                       |
 | `FRIDA_TEST_WATCHDOG_GRACE_MS`                     | How long past a step's timeout the agent may stay silent before it counts as blocked, in milliseconds (default: `5000`; see [Timeouts](./writing-tests.md#timeouts)) |
 
 Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Remote options (`--certificate`, `--origin`, `--token`, `--keepalive-interval`) only apply with `-R` or `-H`.
@@ -52,6 +53,7 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `-g, --grep <regex>`                   | Run only the tests whose full name matches REGEX, case-insensitively; the others are reported as skipped (see [Filtering Tests by Name](./writing-tests.md#filtering-tests-by-name))                                                                  |
 | `--reporter <name>`                    | `pretty` (default), `failures` (only what failed and the summary) or `ndjson` (JSON records on stdout); `FRIDA_TEST_REPORTER` sets it too (see [Reporters](./reports.md#reporters))                                                                   |
 | `-t, --timeout <s>`                    | Abort the run after this many seconds (default: `600`, `0` disables, at most `2147483`)                                                                                                                                                               |
+| `--timeout-factor <number>`            | Multiply the timeouts of all tests and hooks by this number, greater than 0, e.g. `4` or `1.5` (default: `1`); `FRIDA_TEST_TIMEOUT_FACTOR` sets it too (see [Timeouts](./writing-tests.md#timeouts))                                                  |
 | `-d, --delay <s>`                      | Start running the test suites after this many seconds, e.g. `0.5` (default: `0`, at most `2147483`). A last resort: prefer a `beforeAll` that waits for what the tests need (a class, a module), or `--pause` when they must hook before the app runs |
 | `--runtime <qjs\|v8>`                  | Script runtime to run the tests in (default: Frida's default, QuickJS)                                                                                                                                                                                |
 | `--isolate`                            | Run each test file in a freshly spawned target, killed afterwards (requires `-f`; see [Isolating Test Files](#isolating-test-files))                                                                                                                  |
@@ -110,6 +112,9 @@ frida-test -U -f org.owasp.mastestapp --isolate --runtime v8 ./tests/android
 
 # Hook before the app runs: the app stays paused until a test calls fridaTest.resume()
 frida-test -U -f org.owasp.mastestapp --pause ./tests/startup
+
+# On a slow CI machine: give every test and hook four times its timeout
+FRIDA_TEST_TIMEOUT_FACTOR=4 frida-test -U -f org.owasp.mastestapp ./tests
 
 # Choose the device through the environment, as with frida
 FRIDA_DEVICE=emulator-5554 frida-test -f org.owasp.mastestapp ./tests/android

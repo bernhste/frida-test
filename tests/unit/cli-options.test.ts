@@ -217,6 +217,29 @@ describe("parseCliOptions", () => {
       }
     });
 
+    it("takes the timeout factor from --timeout-factor, then from $FRIDA_TEST_TIMEOUT_FACTOR", () => {
+      expect(parse("-f x ./t").runner).not.toHaveProperty("timeoutFactor");
+      expect(parse("-f x ./t", { FRIDA_TEST_TIMEOUT_FACTOR: "" }).runner).not.toHaveProperty("timeoutFactor");
+      expect(parse("-f x --timeout-factor 4 ./t").runner.timeoutFactor).toBe(4);
+      expect(parse("-f x --timeout-factor 1.5 ./t").runner.timeoutFactor).toBe(1.5);
+      expect(parse("-f x ./t", { FRIDA_TEST_TIMEOUT_FACTOR: "0.5" }).runner.timeoutFactor).toBe(0.5);
+      expect(parse("-f x --timeout-factor 4 ./t", { FRIDA_TEST_TIMEOUT_FACTOR: "2" }).runner.timeoutFactor).toBe(4);
+    });
+
+    it.each(["0", "0.0", "-1", "abc", "NaN", "Infinity", "1e3", "0x10", " 1", "9".repeat(400)])("rejects the timeout factor %j", (value) => {
+      const message = (name: string) => `Invalid ${name} "${value}": must be a decimal number greater than 0, e.g. 4 or 1.5`;
+      const parseOption = () => parseCliOptions(["-f", "x", `--timeout-factor=${value}`, "./t"]);
+      const parseVariable = () => parse("-f x ./t", { FRIDA_TEST_TIMEOUT_FACTOR: value });
+      expect(parseOption).toThrow(CliError);
+      expect(parseOption).toThrow(message("--timeout-factor"));
+      expect(parseVariable).toThrow(CliError);
+      expect(parseVariable).toThrow(message("FRIDA_TEST_TIMEOUT_FACTOR"));
+    });
+
+    it("rejects an empty --timeout-factor", () => {
+      expect(() => parseCliOptions(["-f", "x", "--timeout-factor=", "./t"])).toThrow('Invalid --timeout-factor ""');
+    });
+
     it("keeps the checks of --isolate", () => {
       expect(() => parse("-p 3 --isolate ./t")).toThrow(/--isolate requires/);
       expect(() => parse("-f x --isolate -w ./t")).toThrow(/--isolate cannot be combined/);

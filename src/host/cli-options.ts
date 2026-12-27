@@ -55,6 +55,7 @@ export interface CliEnv {
   FRIDA_TOKEN?: string;
   FRIDA_DEVICE_OPTIONS?: string;
   FRIDA_TEST_REPORTER?: string;
+  FRIDA_TEST_TIMEOUT_FACTOR?: string;
   FRIDA_TEST_WATCHDOG_GRACE_MS?: string;
 }
 
@@ -124,6 +125,13 @@ function parseNonNegativeInt(value: string, name: string, max: number = Number.M
   return n;
 }
 
+function parseFactor(value: string | undefined, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  const n = /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
+  if (!(n > 0 && Number.isFinite(n))) fail(`Invalid ${name} "${value}": must be a decimal number greater than 0, e.g. 4 or 1.5`);
+  return n;
+}
+
 function parseKeepaliveInterval(value: string): number {
   const n = parseInteger(value);
   if (n === undefined || n < -1) {
@@ -175,6 +183,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       output: { type: "string", short: "o" },
       delay: { type: "string", short: "d", default: "0" },
       timeout: { type: "string", short: "t", default: "600" },
+      "timeout-factor": { type: "string" },
       "keep-bundle": { type: "boolean", short: "k", default: false },
       isolate: { type: "boolean", default: false },
       grep: { type: "string", short: "g" },
@@ -313,6 +322,9 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
   const reporter =
     oneOf(values.reporter, "--reporter", REPORTERS) ?? oneOf(env.FRIDA_TEST_REPORTER || undefined, "FRIDA_TEST_REPORTER", REPORTERS) ?? "pretty";
 
+  const timeoutFactor =
+    parseFactor(values["timeout-factor"], "--timeout-factor") ?? parseFactor(env.FRIDA_TEST_TIMEOUT_FACTOR || undefined, "FRIDA_TEST_TIMEOUT_FACTOR");
+
   const watchdogGraceMs = env.FRIDA_TEST_WATCHDOG_GRACE_MS
     ? parseNonNegativeInt(env.FRIDA_TEST_WATCHDOG_GRACE_MS, "FRIDA_TEST_WATCHDOG_GRACE_MS", MAX_TIMER_SECONDS * 1000)
     : undefined;
@@ -349,6 +361,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       pause: values.pause,
       session,
       ...(testNamePattern !== undefined && { testNamePattern }),
+      ...(timeoutFactor !== undefined && { timeoutFactor }),
       ...(watchdogGraceMs !== undefined && { watchdogGraceMs }),
     },
   };
