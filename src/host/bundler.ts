@@ -17,7 +17,6 @@ const JAVA_BRIDGE_PACKAGE = "frida-java-bridge";
 
 export interface BundleAgentOptions {
   keep?: boolean;
-  allowImportsFrom?: string[];
   printCompilerOutput?: (output: string) => void;
 }
 
@@ -185,7 +184,7 @@ function existingRealPaths(files: string[]): string[] {
   return files.filter((file) => existsSync(file)).map((file) => realpathSync(file));
 }
 
-function allowedImportRoots(testSuitePaths: string[], workDir: string, allowImportsFrom: string[]): string[] {
+function allowedImportRoots(testSuitePaths: string[], workDir: string): string[] {
   const cwd = realpathSync(process.cwd());
   const roots = findProjectRoots(cwd) ?? testSuitePaths.flatMap((file) => findProjectRoots(path.dirname(file)) ?? [cwd]);
   const nodeModules: string[] = [];
@@ -196,14 +195,7 @@ function allowedImportRoots(testSuitePaths: string[], workDir: string, allowImpo
   });
   const packageRoot = getPackageRoot();
   const ownFiles = [packageRoot, path.join(packageRoot, "node_modules"), path.dirname(getFridaCompileManifest())];
-  return [...roots, workDir, ...existingRealPaths([...nodeModules, ...ownFiles]), ...allowImportsFrom];
-}
-
-function resolveAllowedDirs(dirs: string[]): string[] {
-  return dirs.map((dir) => {
-    if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`--allow-imports-from "${dir}" is not a folder`);
-    return realpathSync(dir);
-  });
+  return [...roots, workDir, ...existingRealPaths([...nodeModules, ...ownFiles])];
 }
 
 function refuseFilesOutside(files: Iterable<string>, roots: string[]): void {
@@ -212,7 +204,7 @@ function refuseFilesOutside(files: Iterable<string>, roots: string[]): void {
   throw new Error(
     "The tests import files from outside the project, which would be copied to the target:\n" +
       outside.map((file) => `  ${escapeControlChars(file)}\n`).join("") +
-      "If they may be copied, allow their folder with --allow-imports-from <dir>.",
+      "Move them into the project, or install them as a package.",
   );
 }
 
@@ -346,7 +338,7 @@ function runCompiler(args: string[], cwd: string): Promise<CompilerResult> {
 const printToStderr = (output: string): void => void process.stderr.write(output);
 
 export async function bundleAgent(testSuitePaths: string[], options: BundleAgentOptions = {}): Promise<string> {
-  const { keep = false, allowImportsFrom = [], printCompilerOutput = printToStderr } = options;
+  const { keep = false, printCompilerOutput = printToStderr } = options;
 
   if (testSuitePaths.length === 0) {
     throw new Error("bundleAgent requires at least one test suite path.");
@@ -355,7 +347,6 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
   const projectRoot = getProjectRoot();
   const agentRuntimeSrcDir = getAgentRuntimeSrcDir();
   const fridaCompileCli = getFridaCompileCli();
-  const allowedDirs = resolveAllowedDirs(allowImportsFrom);
   const suiteFiles = testSuitePaths.map((suitePath) => realpathSync(suitePath));
   refuseLinkedPatternDeclarations(suiteFiles);
   const workDir = realpathSync(await createWorkDir(projectRoot));
@@ -365,7 +356,7 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
     logger.info(`Agent runtime found in ${agentRuntimeSrcDir}`);
     await cp(agentRuntimeSrcDir, workDir, { recursive: true });
 
-    const allowedRoots = allowedImportRoots(suiteFiles, workDir, allowedDirs);
+    const allowedRoots = allowedImportRoots(suiteFiles, workDir);
     const graph = new ModuleGraph();
     const modules = suiteFiles.flatMap((file) => graph.inOrder(file));
 

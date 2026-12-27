@@ -61,7 +61,7 @@ By default all files run in one agent in one process: a file that throws while i
 - **A test file does not compile or load:** the error is printed to stderr and the exit code is `1`. With `--isolate` it is a failed suite named after the file, and the other files still run.
 - **No `*.test.ts` file below the given directories:** the run fails with exit code `1`.
 - **`No test ran`, exit code `0`:** every test was skipped, e.g. because `-g` matches nothing.
-- **`The tests import files from outside the project`:** they would be copied to the target. Move them into the project, or allow their folder with `--allow-imports-from <dir>`.
+- **`The tests import files from outside the project`:** they would be copied to the target. Move them into the project (the folder with `frida-test` in its `node_modules`), or install them as a package.
 - Add `-v` for verbose logging.
 
 ## Compiling Only

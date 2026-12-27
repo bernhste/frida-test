@@ -333,7 +333,7 @@ describe("bundleAgent", () => {
         embedded = () => [line(fromWorkDir(secret))];
         const failure = bundleAgent([await suite()], { keep: true });
         await expect(failure).rejects.toThrow(`from outside the project, which would be copied to the target:\n  ${secret}\n`);
-        await expect(failure).rejects.toThrow(/--allow-imports-from <dir>/);
+        await expect(failure).rejects.toThrow(/Move them into the project, or install them as a package/);
         await expect(lstat(join(workDirOf(), "agentRuntime.bundle.js"))).rejects.toMatchObject({ code: "ENOENT" });
       });
 
@@ -353,10 +353,19 @@ describe("bundleAgent", () => {
         await expect(bundleAgent([await writeFixture("a.test.ts", source)])).rejects.toThrow(join(outside, "keys.ts"));
       });
 
-      it("accepts them from a folder of allowImportsFrom, which has to exist", async () => {
-        embedded = () => [`// ${fromWorkDir(secret)}`];
-        expect(await bundleAgent([await suite()], { allowImportsFrom: [relative(root, outside)] })).toContain("config.json");
-        await expect(bundleAgent([await suite()], { allowImportsFrom: [join(outside, "nowhere")] })).rejects.toThrow(/nowhere" is not a folder/);
+      it("accepts only the folder that frida-test is installed in, from a package below it", async () => {
+        const inner = join(root, "app", "testing");
+        await writeFixture("package.json", '{"workspaces":["app"]}');
+        await writeFixture("app/node_modules/frida-test/package.json", "{}");
+        await writeFixture("app/testing/package.json", "{}");
+        const test = await writeFixture("app/testing/a.test.ts", "");
+        const inside = await writeFixture("app/src/x.ts", "");
+        const sibling = await writeFixture("shared/y.ts", "");
+        process.chdir(inner);
+        embedded = () => [`// ../../${relative(inner, inside)}`];
+        await expect(bundleAgent([test])).resolves.toContain("src/x.ts");
+        embedded = () => [`// ../../${relative(inner, sibling)}`];
+        await expect(bundleAgent([test])).rejects.toThrow(sibling);
       });
 
       it("accepts the project, its workspace and the node_modules above it, and text that only looks like a path", async () => {

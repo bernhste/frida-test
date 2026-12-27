@@ -40,7 +40,8 @@ function realHome(): string {
   }
 }
 
-// The folders whose files belong to the project around startDir: the project and the workspace that it is part of.
+// The folders whose files belong to the project around startDir: the one that frida-test is installed in, or without a local
+// install (e.g. a global one) the package and the workspace that it is part of.
 export function findProjectRoots(startDir: string): string[] | undefined {
   const dir = realpathSync(startDir);
   const home = realHome();
@@ -50,6 +51,9 @@ export function findProjectRoots(startDir: string): string[] | undefined {
   // A cloned repository is not part of a package or workspace that happens to be around it.
   const belongs = (root: string | undefined): root is string =>
     root !== undefined && !isTooWide(root) && (repository === undefined || isInside(root, [repository]));
+
+  const installation = findUp(dir, (parent) => existsSync(path.join(parent, "node_modules", "frida-test", "package.json")));
+  if (belongs(installation)) return [installation];
 
   const project = [findUp(dir, (parent) => existsSync(path.join(parent, "package.json"))), repository].find(belongs);
   if (project === undefined) return undefined;

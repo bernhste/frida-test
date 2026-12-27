@@ -240,12 +240,9 @@ describe("parseCliOptions", () => {
       expect(() => parseCliOptions(["-f", "x", "--timeout-factor=", "./t"])).toThrow('Invalid --timeout-factor ""');
     });
 
-    it("collects the folders of --allow-imports-from", () => {
-      expect(parse("-p 3 ./t").bundle).toEqual({ keep: false, allowImportsFrom: [] });
-      expect(parse("-p 3 -k --allow-imports-from ../a --allow-imports-from ../b ./t").bundle).toEqual({
-        keep: true,
-        allowImportsFrom: ["../a", "../b"],
-      });
+    it("keeps the bundle only with -k", () => {
+      expect(parse("-p 3 ./t").bundle).toEqual({ keep: false });
+      expect(parse("-p 3 -k ./t").bundle).toEqual({ keep: true });
     });
 
     it("keeps the checks of --isolate", () => {

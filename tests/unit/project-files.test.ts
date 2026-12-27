@@ -42,6 +42,26 @@ describe("findProjectRoots", () => {
     expect(roots("ws/packages/a/tests")).toEqual(["ws/packages/a", "ws"]);
   });
 
+  it("finds only the nearest folder that frida-test is installed in, also from a package below it", async () => {
+    await write("ws/package.json", '{"workspaces":["*"]}');
+    await write("ws/node_modules/frida-test/package.json");
+    await write("ws/app/node_modules/frida-test/package.json");
+    await write("ws/app/testing/package.json");
+    await write("ws/other/package.json");
+    expect(roots("ws/app/testing")).toEqual(["ws/app"]);
+    expect(roots("ws/other")).toEqual(["ws"]);
+  });
+
+  it("ignores a frida-test installed around the repository or in the home folder", async () => {
+    await write("node_modules/frida-test/package.json");
+    await write("a/package.json");
+    expect(roots("a")).toEqual(["a"]);
+    await write("ws/node_modules/frida-test/package.json");
+    await write("ws/clone/.git/HEAD");
+    await write("ws/clone/package.json");
+    expect(roots("ws/clone")).toEqual(["ws/clone"]);
+  });
+
   it("doesn't look around the repository", async () => {
     await write("ws/package.json", '{"workspaces":["*"]}');
     await write("ws/clone/.git/HEAD");

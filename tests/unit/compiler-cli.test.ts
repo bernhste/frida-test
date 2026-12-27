@@ -33,9 +33,9 @@ async function run(...args: string[]): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 50));
 }
 
-it("passes on the folders that tests may import from, and writes the bundle", async () => {
-  await run("a.test.ts", "-o", "agent.js", "--allow-imports-from", "../x", "--allow-imports-from", "../y");
-  expect(bundleAgent.mock.calls[0][1]).toEqual({ keep: false, allowImportsFrom: ["../x", "../y"] });
+it("passes on -k, and writes the bundle", async () => {
+  await run("a.test.ts", "-o", "agent.js", "-k");
+  expect(bundleAgent.mock.calls[0][1]).toEqual({ keep: true });
   expect(await readFile("agent.js", "utf8")).toBe("BUNDLE");
 });
 

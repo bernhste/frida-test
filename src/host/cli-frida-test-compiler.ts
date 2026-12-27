@@ -14,7 +14,6 @@ const usage = `
   Options:
     -o, --output <path>             Path of the output file for the compiled agent bundle (default: stdout)
     -k, --keep-bundle               Keep the generated agent bundle in .frida-test-cache/
-    --allow-imports-from <dir>      Allow test files to import files from this folder outside the project (may be used multiple times)
     -h, --help                      Show this help message
     --version                       Show the version of frida-test
 `;
@@ -30,7 +29,6 @@ async function main(): Promise<void> {
     options: {
       output: { type: "string", short: "o" },
       "keep-bundle": { type: "boolean", short: "k", default: false },
-      "allow-imports-from": { type: "string", multiple: true, default: [] },
       help: { type: "boolean", short: "h", default: false },
       version: { type: "boolean", default: false },
     },
@@ -53,7 +51,7 @@ async function main(): Promise<void> {
 
   const testSuitePaths = await collectTestSuitePaths(positionals);
 
-  const bundle = await bundleAgent(testSuitePaths, { keep: values["keep-bundle"], allowImportsFrom: values["allow-imports-from"] });
+  const bundle = await bundleAgent(testSuitePaths, { keep: values["keep-bundle"] });
 
   if (values.output) {
     refuseLinkOutOfProject(values.output);

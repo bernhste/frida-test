@@ -60,7 +60,6 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `--pause`                              | Leave the spawned target paused until a test calls [`fridaTest.resume()`](./mocking.md#resuming-a-paused-target); resumed after the run if no test did (requires `-f`)                                                                                             |
 | `--kill-on-exit`                       | Kill the spawned target when the run is over                                                                                                                                                                                                                       |
 | `-k, --keep-bundle`                    | Keep the generated agent bundle in `.frida-test-cache/`                                                                                                                                                                                                            |
-| `--allow-imports-from <dir>`           | Allow test files to import files from this folder outside the project (may be used multiple times; see [Agent Bundling](#agent-bundling))                                                                                                                          |
 | `-w, --watch`                          | Re-run on changes to `<path...>`, reusing the spawned/attached target (see [Watch Mode](#watch-mode))                                                                                                                                                              |
 | `-v, --verbose`                        | Enable verbose logging                                                                                                                                                                                                                                             |
 | `-h, --help`                           | Shows the help message                                                                                                                                                                                                                                             |
@@ -84,7 +83,14 @@ By default every test file runs in one agent inside one target process, so state
 
 Every run (and, in watch mode, every re-run) compiles the test files afresh with the frida-compile that `frida-test` depends on: nothing is cached, so the agent is always built from the test files as they are now. Compiling happens in a new temporary directory under `.frida-test-cache/` in your project, which is removed once the bundle is built; `-k`/`--keep-bundle` keeps it for inspection. `frida-test` refuses to work in a `.frida-test-cache` that is a symbolic link. The `.frida-test-cache/bundles/` directory of older versions is removed. See [Security](./security.md) for why.
 
-Test files can import files of the project, of the workspace it belongs to (the nearest folder above with `workspaces` in its `package.json` or a `pnpm-workspace.yaml`, inside the same git repository), and of the `node_modules` folders that Node.js searches. Any other file stops the run with a list of the files, as it would be copied to the target. This includes packages behind a link that leads out of the project (`npm link`) and test files outside of it. `--allow-imports-from <dir>` allows a folder.
+Test files can only import files of the project and installed packages. Any other file stops the run with a list of the files, as it would be copied to the target. This includes test files outside the project, and packages behind a link that leads out of it (`npm link`). Move such files into the project, or install them as a package.
+
+The project is:
+
+- **With `frida-test` installed locally:** the nearest folder, from the current one upwards, with `frida-test` in its `node_modules`. You can run `npx frida-test` in any folder below it. To share files between the packages of a monorepo, install `frida-test` only in its root.
+- **Without a local install** (e.g. a global one): the nearest folder with a `package.json`, and the workspace it belongs to (`workspaces` in a `package.json`, or a `pnpm-workspace.yaml`). Without a `package.json`, it is the git repository, or else the current folder.
+
+The search doesn't leave the git repository, and doesn't take your home folder or a folder above it for the project unless you run `frida-test` there.
 
 The compiler options of your `tsconfig.json` apply to your files. Files that a test file imports only to run them (`import "./setup.js"`) also run when the `package.json` has `"sideEffects": false`.
 
@@ -145,13 +151,12 @@ If you only want to compile this agent, use `frida-test-compile`:
 frida-test-compile [options] <path...>
 ```
 
-| Option                       | Description                                                                                        |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- |
-| `-o, --output <path>`        | Path of the output file for the compiled agent (default: stdout)                                   |
-| `-k, --keep-bundle`          | Keep the generated agent bundle in `.frida-test-cache/`                                            |
-| `--allow-imports-from <dir>` | Allow test files to import files from this folder outside the project (may be used multiple times) |
-| `-h, --help`                 | Shows the help message                                                                             |
-| `--version`                  | Shows the version of `frida-test`                                                                  |
+| Option                | Description                                                      |
+| --------------------- | ---------------------------------------------------------------- |
+| `-o, --output <path>` | Path of the output file for the compiled agent (default: stdout) |
+| `-k, --keep-bundle`   | Keep the generated agent bundle in `.frida-test-cache/`          |
+| `-h, --help`          | Shows the help message                                           |
+| `--version`           | Shows the version of `frida-test`                                |
 
 ### `frida-test-compile` Examples
 
