@@ -1,4 +1,4 @@
-import type { Crash, Device, LogLevel, Message, Script, ScriptRuntime, Session, SessionDetachReason, SessionOptions } from "frida";
+import type { Cancellable, Crash, Device, LogLevel, Message, Script, ScriptRuntime, Session, SessionDetachReason, SessionOptions } from "frida";
 import { getProjectRoot } from "./bundler.js";
 import { logger } from "./logger.js";
 import type {
@@ -17,6 +17,7 @@ import { isAgentMessage, isAgentMessageType, isRunSummary } from "./protocol.js"
 import { printTestSuiteResult } from "./reporter/console.js";
 import { RunTracker } from "./run-tracker.js";
 import { escapeControlChars, escapeControlCharsDeep } from "./sanitize.js";
+import { UNLIMITED_START, settlesWithin, type StartGuard } from "./start-limit.js";
 import type { Target } from "./target.js";
 import { resolveLocation, resolveLocations, TestOutputCollector, type OutputCursor } from "./test-output.js";
 
@@ -46,25 +47,11 @@ export interface TestRunnerOptions {
 export const DEFAULT_WATCHDOG_GRACE_MS = 5000;
 // Grace window after script.destroyed for session.detached to arrive with crash details.
 const DETACH_REPORT_WAIT_MS = 1000;
-const ABORT_CLEANUP_TIMEOUT_MS = 5000;
+const CLEANUP_TIMEOUT_MS = 5000;
+// An agent that just answered isn't blocked, so it may take long to revert what the tests hooked.
+const UNLOAD_TIMEOUT_MS = 30_000;
 // Node's setTimeout overflows past 2^31 - 1 ms.
 const MAX_TIMER_MS = 2 ** 31 - 1;
-
-async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const gaveUp = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), ms);
-  });
-  const settled = promise.then(
-    () => true as const,
-    () => true as const,
-  );
-  try {
-    return await Promise.race([settled, gaveUp]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export class TestRunner {
   private session?: Session;
@@ -84,7 +71,10 @@ export class TestRunner {
   private watchdog?: ReturnType<typeof setTimeout>;
   private crashReportTimer?: ReturnType<typeof setTimeout>;
   private lost = false;
-  private abandoned = false;
+  private scriptDestroyed = false;
+  private detachMessage?: string;
+  private completed = false;
+  private pendingStart?: PromiseWithResolvers<never>;
   private projectRootDir?: string;
 
   constructor(
@@ -107,16 +97,14 @@ export class TestRunner {
     return this.lost;
   }
 
-  // Detach timed out on a blocked attached target, leaving a Frida handle keeping Node's event loop alive.
-  get hasAbandonedSession(): boolean {
-    return this.abandoned;
-  }
-
-  // Frida reports load-time exceptions via script.message ("error") rather than rejecting script.load().
-  private async createAndLoadScript(session: Session, bundle: string): Promise<Script> {
+  private async loadScript(session: Session, bundle: string, start: StartGuard): Promise<void> {
     const { runtime } = this.options;
-    const script =
-      runtime === undefined ? await session.createScript(bundle) : await session.createScript(bundle, { runtime: runtime as ScriptRuntime });
+    const script = await start.run("Creating the agent script", (cancellable) =>
+      this.unlessTargetIsGone(() =>
+        session.createScript(bundle, runtime === undefined ? undefined : { runtime: runtime as ScriptRuntime }, cancellable),
+      ),
+    );
+    this.script = script;
     script.message.connect((message, data) => this.onMessage(script, message, data));
     const printLog = script.logHandler;
     script.logHandler = (level: LogLevel, text: string): void => {
@@ -126,7 +114,9 @@ export class TestRunner {
     };
     script.destroyed.connect(() => {
       if (this.unloadedScripts.has(script)) return;
-      this.fatalError ??= new Error("Script was destroyed unexpectedly");
+      this.scriptDestroyed = true;
+      const { pendingStart } = this;
+      if (pendingStart !== undefined) setTimeout(() => pendingStart.reject(this.goneError()), DETACH_REPORT_WAIT_MS);
       if (this.activeRun && this.crashReportTimer === undefined) {
         this.crashReportTimer = setTimeout(
           () => this.abortRun({ reason: "crashed", message: "the agent script was destroyed while the test ran" }),
@@ -134,12 +124,37 @@ export class TestRunner {
         );
       }
     });
-    await script.load();
-    if (this.fatalError !== undefined) {
-      await this.unloadScript(script).catch(() => {});
-      throw this.fatalError;
+    await start.run("Loading the test files, which runs their top-level code,", (cancellable) =>
+      this.unlessTargetIsGone(() => script.load(cancellable)),
+    );
+    // Frida reports load-time exceptions via script.message ("error") rather than rejecting script.load().
+    if (this.startError !== undefined) {
+      await settlesWithin(this.unloadScript(script), CLEANUP_TIMEOUT_MS);
+      this.script = undefined;
+      throw this.startError;
     }
-    return script;
+  }
+
+  // Frida never settles some calls when the target ends meanwhile, and fails others before it reports the reason.
+  private async unlessTargetIsGone<T>(call: () => Promise<T>): Promise<T> {
+    const pendingStart = Promise.withResolvers<never>();
+    this.pendingStart = pendingStart;
+    try {
+      return await Promise.race([call(), pendingStart.promise]);
+    } catch (error) {
+      if (this.detachMessage === undefined) await settlesWithin(pendingStart.promise, DETACH_REPORT_WAIT_MS);
+      throw this.fatalError ?? (this.detachMessage === undefined ? error : this.goneError());
+    } finally {
+      this.pendingStart = undefined;
+    }
+  }
+
+  private goneError(): Error {
+    return new Error(`Script was destroyed unexpectedly${this.detachMessage === undefined ? "" : `: ${this.detachMessage}`}`);
+  }
+
+  private get startError(): Error | undefined {
+    return this.fatalError ?? (this.scriptDestroyed ? this.goneError() : undefined);
   }
 
   // Frida can emit script.destroyed after unload() resolved, when the next script already runs.
@@ -148,62 +163,78 @@ export class TestRunner {
     await script.unload();
   }
 
-  async initialize(bundle: string = this.agentBundle): Promise<void> {
+  async initialize(bundle: string = this.agentBundle, start: StartGuard = UNLIMITED_START): Promise<void> {
     if (this.initialized) {
       throw new Error("TestRunner already initialized");
     }
 
-    this.fatalError = undefined;
+    this.forgetLastRun();
     this.lost = false;
-    const sessionOptions = this.options.session;
-    const session =
-      sessionOptions === undefined || Object.keys(sessionOptions).length === 0
-        ? await this.device.attach(this.target.pid)
-        : await this.device.attach(this.target.pid, sessionOptions);
-    session.detached.connect((reason, crash) => this.onDetached(reason, crash));
+    this.detachMessage = undefined;
+    const session = await start.run("Attaching to the target", (cancellable) =>
+      this.device.attach(this.target.pid, this.options.session, cancellable),
+    );
+    this.session = session;
+    session.detached.connect((reason, crash) => {
+      if (this.session === session) this.onDetached(reason, crash);
+    });
     try {
-      const script = await this.createAndLoadScript(session, bundle);
+      await this.loadScript(session, bundle, start);
 
       if (!this.target.wasSpawned) {
         this.resumed = true;
       } else if (!this.options.pause) {
-        await this.resumeTarget();
+        await start.run("Resuming the target", (cancellable) => this.resumeTarget(cancellable));
       }
 
-      this.session = session;
-      this.script = script;
       this.initialized = true;
     } catch (error) {
-      await session.detach().catch(() => {});
+      await this.closeSession(CLEANUP_TIMEOUT_MS);
       throw error;
     }
   }
 
-  async reload(newBundle: string): Promise<void> {
+  async reload(newBundle: string, start: StartGuard = UNLIMITED_START): Promise<void> {
     if (!this.initialized || this.session === undefined) {
       throw new Error("TestRunner not initialized; call initialize() first");
     }
+    if (this.lost) throw this.goneError();
 
     if (this.script) {
-      try {
-        await this.unloadScript(this.script);
-      } catch (error) {
-        logger.warn(`Failed to unload previous script: ${(error as Error).message}`);
+      const { script } = this;
+      const unloaded = await settlesWithin(
+        this.unloadScript(script).catch((error: Error) => logger.warn(`Failed to unload previous script: ${error.message}`)),
+        this.unloadTimeoutMs,
+      );
+      if (!unloaded) {
+        await this.leaveBlockedTarget();
+        throw new Error("The agent of the last run can't be unloaded: its JavaScript thread is blocked");
       }
       this.script = undefined;
     }
 
+    this.forgetLastRun();
+    try {
+      await this.loadScript(this.session, newBundle, start);
+    } catch (error) {
+      if (this.script !== undefined) await this.closeSession(CLEANUP_TIMEOUT_MS);
+      throw error;
+    }
+  }
+
+  private forgetLastRun(): void {
     this.fatalError = undefined;
+    this.scriptDestroyed = false;
+    this.completed = false;
     this.results.length = 0;
-    this.script = await this.createAndLoadScript(this.session, newBundle);
   }
 
   async runTests(): Promise<RunSummary> {
     if (!this.initialized) {
       throw new Error("TestRunner not initialized; call initialize() first");
     }
-    if (this.fatalError !== undefined) {
-      throw this.fatalError;
+    if (this.startError !== undefined) {
+      throw this.startError;
     }
     if (this.script === undefined) {
       throw new Error("No agent script loaded");
@@ -231,16 +262,17 @@ export class TestRunner {
       } else {
         // The load-time "error" message can arrive after script.load() resolved, once runTests() fails.
         this.endRun();
-        throw this.fatalError ?? sanitizeErrorMessage(error);
+        throw this.startError ?? sanitizeErrorMessage(error);
       }
     }
     this.endRun();
+    this.completed = "summary" in outcome;
 
     if ("abort" in outcome) {
       return await this.finishAbortedRun(tracker, outcome.abort, run);
     }
-    if (this.fatalError !== undefined) {
-      throw this.fatalError;
+    if (this.startError !== undefined) {
+      throw this.startError;
     }
     if (!isRunSummary(outcome.summary)) {
       throw new Error("The agent's runTests() returned a malformed run summary");
@@ -284,29 +316,25 @@ export class TestRunner {
     logger.error(`Run aborted: ${abort.message}`);
 
     // Skip script.unload(): a dead or blocked GumJS thread cannot unload or host another script.
-    const session = this.session;
-    this.script = undefined;
-    this.session = undefined;
-    this.initialized = false;
-    this.lost = true;
     if (abort.reason === "timeout") {
-      if (this.target.wasSpawned) {
-        await settlesWithin(this.device.kill(this.target.pid), ABORT_CLEANUP_TIMEOUT_MS);
-      }
-      if (session !== undefined && !(await settlesWithin(session.detach(), ABORT_CLEANUP_TIMEOUT_MS))) {
-        this.abandoned = true;
-      }
+      await this.leaveBlockedTarget();
+    } else {
+      this.forgetSession();
+      this.lost = true;
     }
     return summary;
   }
 
   private onDetached(reason: SessionDetachReason, crash: Crash | null): void {
-    if (reason === "application-requested" || this.activeRun === undefined) return;
+    if (reason === "application-requested") return;
     let message = `the target detached (${reason})`;
     if (crash) {
       message += `: ${escapeControlChars(crash.summary)}`;
-      if (crash.report) logger.error(`Crash report:\n${escapeControlChars(crash.report)}`);
+      if (crash.report && !this.completed) logger.error(`Crash report:\n${escapeControlChars(crash.report)}`);
     }
+    this.lost = true;
+    this.detachMessage = message;
+    this.pendingStart?.reject(this.goneError());
     this.abortRun({ reason: "crashed", message });
   }
 
@@ -328,10 +356,16 @@ export class TestRunner {
     }
   }
 
-  private async resumeTarget(): Promise<void> {
+  private async resumeTarget(cancellable?: Cancellable): Promise<void> {
     if (this.resumed) return;
     this.resumed = true;
-    await this.device.resume(this.target.pid);
+    await this.device.resume(this.target.pid, cancellable);
+  }
+
+  // Android kills an app that stays paused for about 10 s.
+  async resumePausedTarget(): Promise<void> {
+    if (!this.target.wasSpawned || this.lost) return;
+    await settlesWithin(this.resumeTarget(), CLEANUP_TIMEOUT_MS);
   }
 
   private async onResumeRequest(script: Script): Promise<void> {
@@ -345,25 +379,49 @@ export class TestRunner {
     }
   }
 
-  async dispose(): Promise<void> {
+  async dispose({ kill = false }: { kill?: boolean } = {}): Promise<void> {
     this.endRun();
-    if (this.script) {
-      try {
-        await this.unloadScript(this.script);
-      } catch (error) {
-        logger.warn(`Failed to unload script: ${(error as Error).message}`);
-      }
+    await this.closeSession(this.unloadTimeoutMs, (message) => logger.warn(message));
+    if (!kill) {
+      await this.resumePausedTarget();
+    } else if (this.target.wasSpawned) {
+      await settlesWithin(this.device.kill(this.target.pid), CLEANUP_TIMEOUT_MS);
     }
-    if (this.session) {
-      try {
-        await this.session.detach();
-      } catch (error) {
-        logger.warn(`Failed to detach session: ${(error as Error).message}`);
-      }
-    }
+  }
+
+  private get unloadTimeoutMs(): number {
+    return this.completed ? UNLOAD_TIMEOUT_MS : CLEANUP_TIMEOUT_MS;
+  }
+
+  private forgetSession(): void {
     this.script = undefined;
     this.session = undefined;
     this.initialized = false;
+  }
+
+  private async closeSession(unloadTimeoutMs: number, onFailure: (message: string) => void = () => {}): Promise<void> {
+    const { script, session } = this;
+    if (script !== undefined) {
+      const unloaded = this.unloadScript(script).catch((error: Error) => onFailure(`Failed to unload script: ${error.message}`));
+      if (!(await settlesWithin(unloaded, unloadTimeoutMs))) {
+        await this.leaveBlockedTarget();
+        return;
+      }
+    }
+    this.forgetSession();
+    if (session !== undefined) {
+      const detached = session.detach().catch((error: Error) => onFailure(`Failed to detach session: ${error.message}`));
+      await settlesWithin(detached, CLEANUP_TIMEOUT_MS);
+    }
+  }
+
+  // Frida can only unload from and detach a target with a blocked agent thread once the target is gone.
+  private async leaveBlockedTarget(): Promise<void> {
+    const { session } = this;
+    this.forgetSession();
+    this.lost = true;
+    if (this.target.wasSpawned) await settlesWithin(this.device.kill(this.target.pid), CLEANUP_TIMEOUT_MS);
+    if (session !== undefined) await settlesWithin(session.detach(), CLEANUP_TIMEOUT_MS);
   }
 
   private onMessage(script: Script, message: Message, _data: Buffer | null): void {

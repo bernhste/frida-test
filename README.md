@@ -5,20 +5,20 @@
 [![Test iOS Simulator](https://github.com/bernhste/frida-test/actions/workflows/test-ios.yml/badge.svg)](https://github.com/bernhste/frida-test/actions/workflows/test-ios.yml)
 [![npm version](https://img.shields.io/npm/v/frida-test.svg)](https://www.npmjs.com/package/frida-test)
 
-A small, Jest-like test framework for Frida agents. Your tests run **inside the target process** on the actual device, so they can use `Process`, `Module`, `Interceptor`, `Java`, `ObjC` and the rest of Frida's API. It was originally developed to test the Frida agent code used in [frooky](https://github.com/cpholguera/frooky).
+A small, Jest-like test framework for Frida agents. Your tests run **inside the target process** on the actual device, so they can use `Process`, `Module`, `Interceptor` and the rest of Frida's API, and Java and Objective-C through the packages `frida-java-bridge` and `frida-objc-bridge`. It was originally developed to test the Frida agent code used in [frooky](https://github.com/cpholguera/frooky).
 
 ## Installation
 
 ```sh
-npm install --save-dev frida-test
+npm install --save-dev frida-test @types/frida-gum @types/node
 ```
 
-Then add the `frida-test` types to your `tsconfig.json`, so the test globals (`describe`, `it`, `expect`, ...) are known:
+Then add the types to your `tsconfig.json`, so the test globals (`describe`, `it`, `expect`, ...), Frida's API and `console` are known:
 
 ```json
 {
   "compilerOptions": {
-    "types": ["frida-test"]
+    "types": ["frida-test", "frida-gum", "node"]
   }
 }
 ```
@@ -67,7 +67,7 @@ Run `frida-test --help` for all options. For a large suite, `--reporter failures
 
 | Topic                                    | Contents                                                                                                                                                        |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Writing Tests](./docs/writing-tests.md) | Suites and tests, setup and teardown hooks, skipping and focusing, filtering by name, timeouts, crashes                                                         |
+| [Writing Tests](./docs/writing-tests.md) | Suites and tests, Java code on Android, setup and teardown hooks, skipping and focusing, filtering by name, timeouts, crashes                                   |
 | [Matchers](./docs/matchers.md)           | All matchers, the `.not`/`.resolves`/`.rejects` modifiers, how Frida values and Java/ObjC objects are compared, failure diffs                                   |
 | [Mocking](./docs/mocking.md)             | Mock functions and spies, resuming a paused target with `fridaTest.resume()`                                                                                    |
 | [Running Tests](./docs/cli.md)           | All `frida-test` options and environment variables, watch mode, isolating test files, choosing the JS runtime, agent bundling, exit codes, `frida-test-compile` |

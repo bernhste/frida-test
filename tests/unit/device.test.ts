@@ -45,12 +45,8 @@ describe("resolveDevice", () => {
   it("adds a remote device with network options", async () => {
     const sel = { host: "1.2.3.4:27042", token: "t", origin: "o", certificate: "c", keepaliveInterval: 5 };
     expect(await resolveDevice(sel)).toBe("remote-added");
-    expect(manager.addRemoteDevice).toHaveBeenCalledWith("1.2.3.4:27042", {
-      certificate: "c",
-      origin: "o",
-      token: "t",
-      keepaliveInterval: 5,
-    });
+    const options = { certificate: "c", origin: "o", token: "t", keepaliveInterval: 5 };
+    expect(manager.addRemoteDevice).toHaveBeenCalledWith("1.2.3.4:27042", options, undefined);
   });
 
   it("fails like frida when a device id is unknown", async () => {

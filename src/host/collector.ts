@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const TEST_FILE_SUFFIX = ".test.ts";
@@ -22,7 +22,8 @@ async function walkDirectory(dirPath: string): Promise<string[]> {
   return found.flat();
 }
 
-async function findTestFiles(absolutePath: string): Promise<string[]> {
+async function findTestFiles(givenPath: string): Promise<string[]> {
+  const absolutePath = resolve(givenPath);
   let fileInfo;
   try {
     fileInfo = await stat(absolutePath);
@@ -33,19 +34,20 @@ async function findTestFiles(absolutePath: string): Promise<string[]> {
     throw new Error(`Unable to access path "${absolutePath}": ${(err as Error).message}`, { cause: err });
   }
 
+  // The compiler knows a file only by its real path.
   if (fileInfo.isDirectory()) {
-    return walkDirectory(absolutePath);
+    return walkDirectory(await realpath(absolutePath));
   }
 
   if (absolutePath.endsWith(TEST_FILE_SUFFIX)) {
-    return [absolutePath];
+    return [await realpath(absolutePath)];
   }
 
   throw new Error(`Not a *${TEST_FILE_SUFFIX} file: ${absolutePath}`);
 }
 
 export async function collectTestSuitePaths(srcPaths: string[]): Promise<string[]> {
-  const results = await Promise.all(srcPaths.map((p) => findTestFiles(resolve(p))));
+  const results = await Promise.all(srcPaths.map(findTestFiles));
 
   return [...new Set(results.flat())].sort();
 }

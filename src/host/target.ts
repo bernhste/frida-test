@@ -1,4 +1,5 @@
 import type { Device, SpawnOptions, Stdio } from "frida";
+import { UNLIMITED_START, type StartGuard } from "./start-limit.js";
 
 export interface Target {
   pid: number;
@@ -19,12 +20,19 @@ function toSpawnOptions(settings: SpawnSettings): SpawnOptions | undefined {
   return Object.keys(options).length > 0 ? options : undefined;
 }
 
-export async function resolveTarget(device: Device, targetDef: TargetDef, spawn: SpawnSettings = {}): Promise<Target> {
+export async function resolveTarget(
+  device: Device,
+  targetDef: TargetDef,
+  spawn: SpawnSettings = {},
+  start: StartGuard = UNLIMITED_START,
+  releaseSpawned: (pid: number) => Promise<unknown> = (pid) => device.kill(pid),
+): Promise<Target> {
+  const findingTarget = "Looking for the target";
   if ("file" in targetDef) {
     const file = targetDef.file.trim();
     if (!file) throw new Error("Target file/program must not be empty");
     const options = toSpawnOptions(spawn);
-    const pid = options === undefined ? await device.spawn(file) : await device.spawn(file, options);
+    const pid = await start.run(`Spawning ${file}`, (cancellable) => device.spawn(file, options, cancellable), releaseSpawned);
     return { pid, wasSpawned: true };
   }
 
@@ -33,7 +41,7 @@ export async function resolveTarget(device: Device, targetDef: TargetDef, spawn:
   }
 
   if ("frontmost" in targetDef) {
-    const app = await device.getFrontmostApplication();
+    const app = await start.run(findingTarget, (cancellable) => device.getFrontmostApplication(undefined, cancellable));
     if (!app) {
       throw new Error(`No frontmost application on ${device.name}`);
     }
@@ -43,7 +51,7 @@ export async function resolveTarget(device: Device, targetDef: TargetDef, spawn:
   if ("name" in targetDef) {
     const targetName = targetDef.name.trim();
     if (!targetName) throw new Error("Target process name must not be empty");
-    const process = await device.getProcess(targetName);
+    const process = await start.run(findingTarget, (cancellable) => device.getProcess(targetName, undefined, cancellable));
     return { pid: process.pid, wasSpawned: false };
   }
 
@@ -51,7 +59,8 @@ export async function resolveTarget(device: Device, targetDef: TargetDef, spawn:
   if (!identifier) throw new Error("Target identifier must not be empty");
 
   const needle = identifier.toLowerCase();
-  const matching = (await device.enumerateApplications()).filter((a) => a.identifier.toLowerCase() === needle);
+  const apps = await start.run(findingTarget, (cancellable) => device.enumerateApplications(undefined, cancellable));
+  const matching = apps.filter((a) => a.identifier.toLowerCase() === needle);
   if (matching.length > 1) {
     throw new Error(`Ambiguous identifier; it matches: ${matching.map((a) => `${a.identifier} (pid: ${a.pid})`).join(", ")}`);
   }

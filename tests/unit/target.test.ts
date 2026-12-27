@@ -1,5 +1,6 @@
 import { describe, expect, it, jest } from "@jest/globals";
 import type { Device } from "frida";
+import type { StartGuard } from "../../src/host/start-limit.js";
 import { resolveTarget } from "../../src/host/target.js";
 
 function makeDevice(overrides: Record<string, unknown> = {}): Device {
@@ -21,13 +22,29 @@ describe("resolveTarget", () => {
   it("spawns a file", async () => {
     const device = makeDevice();
     expect(await resolveTarget(device, { file: " /bin/app " })).toEqual({ pid: 111, wasSpawned: true });
-    expect(device.spawn).toHaveBeenCalledWith("/bin/app");
+    expect(device.spawn).toHaveBeenCalledWith("/bin/app", undefined, undefined);
   });
 
   it("spawns with frida's spawn options (--stdio, --env, --aux)", async () => {
     const device = makeDevice();
     await resolveTarget(device, { file: "/bin/app" }, { stdio: "pipe", env: { A: "1" }, aux: { uid: 42 } });
-    expect(device.spawn).toHaveBeenCalledWith("/bin/app", { stdio: "pipe" as never, env: { A: "1" }, uid: 42 });
+    expect(device.spawn).toHaveBeenCalledWith("/bin/app", { stdio: "pipe" as never, env: { A: "1" }, uid: 42 }, undefined);
+  });
+
+  it("kills or releases a program whose spawn was given up", async () => {
+    const kill = jest.fn(async (_pid: number) => {});
+    const release = jest.fn(async (_pid: number) => {});
+    const givenUp: StartGuard = {
+      run: async (_step, start, undo) => {
+        await undo?.(await start());
+        throw new Error("Interrupted");
+      },
+    };
+    await expect(resolveTarget(makeDevice({ kill }), { file: "/bin/app" }, {}, givenUp)).rejects.toThrow("Interrupted");
+    expect(kill).toHaveBeenCalledWith(111);
+    await expect(resolveTarget(makeDevice({ kill }), { file: "/bin/app" }, {}, givenUp, release)).rejects.toThrow("Interrupted");
+    expect(release).toHaveBeenCalledWith(111);
+    expect(kill).toHaveBeenCalledTimes(1);
   });
 
   it("rejects an empty file", async () => {
@@ -49,9 +66,9 @@ describe("resolveTarget", () => {
 
   describe("by name", () => {
     it("uses frida's getProcess (a case-insensitive glob that fails when ambiguous)", async () => {
-      const getProcess = jest.fn(async (_name: string) => ({ name: "Chrome", pid: 2 }));
+      const getProcess = jest.fn(async (_name: string, _options?: unknown, _cancellable?: unknown) => ({ name: "Chrome", pid: 2 }));
       expect(await resolveTarget(makeDevice({ getProcess }), { name: " chrome " })).toEqual({ pid: 2, wasSpawned: false });
-      expect(getProcess).toHaveBeenCalledWith("chrome");
+      expect(getProcess).toHaveBeenCalledWith("chrome", undefined, undefined);
     });
 
     it("passes frida's errors on", async () => {

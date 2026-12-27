@@ -30,6 +30,15 @@ describe("Promise modifiers", () => {
     });
   });
 
+  describe("without a matcher", () => {
+    it("should fail at once and say that a matcher is missing", async () => {
+      const never = new Promise(() => {});
+      const awaitOf = async (assertion: unknown) => await assertion;
+      await expect(awaitOf(expect(never).resolves)).rejects.toThrow("Expected a matcher after .resolves");
+      await expect(awaitOf(expect(never).rejects.not)).rejects.toThrow("Expected a matcher after .rejects");
+    });
+  });
+
   describe("rejects", () => {
     it("should pass when a promise rejects", async () => {
       await expect(new Promise((_, reject) => setTimeout(() => reject("error"), 10))).rejects.toBeDefined();

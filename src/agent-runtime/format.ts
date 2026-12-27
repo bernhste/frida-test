@@ -98,12 +98,21 @@ function formatObject(obj: object, indent: string, seen: object[], depth: number
 
   const name = constructorName(obj);
   const prefix = name === undefined || name === "Object" ? "" : `${name} `;
-  const record = obj as Record<string, unknown>;
+  const record = obj as Record<PropertyKey, unknown>;
   const keys = Object.keys(obj)
     .filter((key) => !context.options.omitUndefinedProperties || safely(() => record[key]) !== undefined)
     .sort();
-  const entries = keys.slice(0, MAX_ITEMS).map((key) => `${IDENTIFIER.test(key) ? key : JSON.stringify(key)}: ${nestedRead(() => record[key])}`);
-  return block(`${prefix}{`, "}", `${prefix}{}`, limit(entries, keys.length), indent);
+  const symbols = enumerableSymbols(obj).filter((key) => !context.options.omitUndefinedProperties || safely(() => record[key]) !== undefined);
+  const entries = [...keys, ...symbols].slice(0, MAX_ITEMS).map((key) => `${keyLabel(key)}: ${nestedRead(() => record[key])}`);
+  return block(`${prefix}{`, "}", `${prefix}{}`, limit(entries, keys.length + symbols.length), indent);
+}
+
+export const enumerableSymbols = (obj: object): symbol[] =>
+  Object.getOwnPropertySymbols(obj).filter((symbol) => Object.getOwnPropertyDescriptor(obj, symbol)?.enumerable);
+
+function keyLabel(key: string | symbol): string {
+  if (typeof key === "symbol") return `[${key.toString()}]`;
+  return IDENTIFIER.test(key) ? key : JSON.stringify(key);
 }
 
 function firstItems<T>(iterable: Iterable<T>): T[] {
@@ -172,10 +181,11 @@ export function fridaValueType(obj: object): FridaValueType | undefined {
 
 const FRIDA_VALUE_FORMAT: Record<FridaValueType, string> = { NativePointer: "ptr", Int64: "int64", UInt64: "uint64" };
 
-// QuickJS exposes Module/DebugSymbol fields as prototype getters rather than own properties.
+// QuickJS exposes the fields of these classes as prototype getters rather than own properties.
 const FRIDA_RECORD_FIELDS = {
   Module: ["name", "base", "size", "path", "version"],
   DebugSymbol: ["address", "name", "moduleName", "fileName", "lineNumber", "column"],
+  Instruction: ["address", "next", "size", "mnemonic", "opStr", "operands", "regsAccessed", "regsRead", "regsWritten", "groups"],
 } as const;
 
 export function fridaRecord(obj: object): { type: string; fields: Record<string, unknown> } | undefined {

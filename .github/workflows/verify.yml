@@ -43,6 +43,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: node scripts/check.mjs typecheck-tests
 
+      # the bundler turns the type check off in its copies of these files, and tsc -b leaves them out
+      - name: Type check agent runtime
+        if: ${{ !cancelled() }}
+        run: node scripts/check.mjs typecheck-agent
+
       - name: Check formatting (Prettier)
         if: ${{ !cancelled() }}
         run: node scripts/check.mjs prettier
@@ -52,7 +57,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: node scripts/check.mjs conventions
 
-      # frida-compile type checks src/agent-runtime/ and the suites, which tsc -b leaves out
+      # frida-compile also type checks the suites, which tsc -b leaves out
       - name: Compile agent runtime and integration suites
         if: ${{ !cancelled() }}
         run: node scripts/check.mjs compile-suites

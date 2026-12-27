@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const usage = `
   Usage: node scripts/devices.mjs <command> [options] [-- <frida-test options>]
@@ -23,7 +22,8 @@ const usage = `
   Options:
     -d, --device <name>             A device of frida-test-devices.yaml; can be given several times
     -a, --all                       All devices
-    --cli                           Also run the CLI checks (Android only: they spawn and kill their target)
+    --cli                           Also run the CLI checks (Android only: they spawn and kill their target), on the
+                                    default runtime of frida-test or the one of --runtime after \`--\`
     --local-simulator               The booted iOS Simulator of this Mac instead of a device of the file
     --attach                        With --local-simulator: attach to the process of the app built without GADGET=1
                                     instead of connecting to its Gadget, which also runs V8
@@ -373,24 +373,32 @@ async function restartIosApp(device, { appium }, log) {
   }
 }
 
-function hasOption(args, ...names) {
-  return args.some((arg) => names.includes(arg) || names.some((name) => name.startsWith("--") && arg.startsWith(`${name}=`)));
-}
-
-function hasPaths(args) {
-  return args.some((arg) => /\.test\.ts$|^\.{0,2}\//.test(arg) || (!arg.startsWith("-") && existsSync(path.resolve(root, arg))));
+// Only frida-test's own parser tells a path from the value of an option, e.g. in `-g tests`.
+async function parseFridaTestArgs(args) {
+  const { parseCliOptions } = await import(pathToFileURL(path.join(root, "dist", "host", "cli-options.js")).href);
+  let parsed;
+  try {
+    // The parser requires a target and a path, which testDevice adds.
+    parsed = parseCliOptions(["-f", ANDROID_TARGET, SUITES, ...args]);
+  } catch (error) {
+    throw new UsageError(`Options of frida-test: ${error.message}`);
+  }
+  if (parsed.help || parsed.version) {
+    throw new UsageError("--help and --version of frida-test run no tests: use `npx frida-test`");
+  }
+  return { hasPaths: parsed.srcPaths.length > 1, runtime: parsed.runner.runtime };
 }
 
 async function testDevice(device, options, log) {
-  const { cli, fridaTestArgs, noRestart } = options;
+  const { cli, fridaTestArgs, hasPaths, runtime: givenRuntime, noRestart } = options;
   const reason = await unreachableReason(device, options);
   if (reason) {
     say(log, `Not reachable: ${reason}`);
     return [{ what: "reachable", ok: false }];
   }
   const env = deviceEnv(device);
-  const paths = hasPaths(fridaTestArgs) ? [] : [SUITES];
-  const runtimes = hasOption(fridaTestArgs, "--runtime") ? [null] : runtimesOf(device);
+  const paths = hasPaths ? [] : [SUITES];
+  const runtimes = givenRuntime ? [null] : runtimesOf(device);
   const results = [];
   for (const runtime of runtimes) {
     const what = runtime ? `suites (${runtime})` : "suites";
@@ -409,8 +417,9 @@ async function testDevice(device, options, log) {
     results.push({ what, ok: code === 0 });
   }
   if (cli && device.platform === "android") {
+    const runtimeArgs = givenRuntime ? ["--runtime", givenRuntime] : [];
     for (const check of CLI_CHECKS) {
-      const code = await run([process.execPath, `tests/integration/cli/${check}.mjs`, ...targetArgs(device)], env, log);
+      const code = await run([process.execPath, `tests/integration/cli/${check}.mjs`, ...targetArgs(device), ...runtimeArgs], env, log);
       results.push({ what: `CLI check ${check}`, ok: code === 0 });
     }
   }
@@ -478,9 +487,12 @@ function selectDevices(devices, { names, all }) {
 
 async function main() {
   const options = parseArguments(process.argv.slice(2));
-  if (options.help || options.command === null) {
+  if (options.help) {
     console.log(usage);
     return;
+  }
+  if (options.command === null) {
+    throw new UsageError("Missing command: list or test");
   }
   const devices = options.localSimulator ? [] : await loadDevices();
 
@@ -507,14 +519,18 @@ async function main() {
   if (options.attach && (!options.localSimulator || options.noRestart)) {
     throw new UsageError("--attach needs --local-simulator, and the script to launch the app");
   }
+  if (options.localSimulator && (options.all || options.names.length > 0)) {
+    throw new UsageError("--local-simulator tests no device of the file: leave out -d and -a");
+  }
   const selected = options.localSimulator ? [{ ...LOCAL_SIMULATOR, attach: options.attach }] : selectDevices(devices, options);
   if (selected.length === 0) {
     throw new UsageError(`${CONFIG_NAME} has no device`);
   }
-  if ((await run(["npx", "tsc", "-b"])) !== 0) {
+  if ((await run(["npx", "--no-install", "tsc", "-b"])) !== 0) {
     process.exitCode = 1;
     return;
   }
+  Object.assign(options, await parseFridaTestArgs(options.fridaTestArgs));
   // Each device has its own target, so they are tested at the same time; the runs on one device follow each other.
   const together = selected.length > 1;
   const perDevice = await Promise.all(

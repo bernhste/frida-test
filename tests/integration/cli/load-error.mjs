@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const cliPath = path.join(repoRoot, "bin", "frida-test.js");
+const cliPath = process.env.FRIDA_TEST_CLI ?? path.join(repoRoot, "bin", "frida-test.js");
 const fixtureDir = path.join(repoRoot, "tests", "integration", "cli", "fixtures", "load-error");
 const globalsPath = path.join(repoRoot, "src", "agent-runtime", "globals.d.ts").replace(/\\/g, "/");
 const targetArgs = process.argv.slice(2);
@@ -29,6 +29,16 @@ const throwingSuite = `/// <reference types="${globalsPath}" />
 throw new Error("${LOAD_ERROR}");
 describe("watch", () => {
   it("is never run", () => {});
+});
+export {};
+`;
+
+const slowSuite = `/// <reference types="${globalsPath}" />
+describe("watch", () => {
+  it("takes 2 s", async () => {
+    console.log("first run");
+    await new Promise<void>((resolve) => setTimeout(resolve, 2000));
+  });
 });
 export {};
 `;
@@ -106,7 +116,11 @@ async function withWatchDir(initialSuite, body) {
   const suitePath = path.join(dir, "loadError.test.ts");
   await writeFile(suitePath, initialSuite);
   try {
-    await body(dir, (content) => writeFile(suitePath, content));
+    const replaceSuite = async (content) => {
+      await writeFile(`${suitePath}.new`, content);
+      await rename(`${suitePath}.new`, suitePath);
+    };
+    await body(dir, (content) => writeFile(suitePath, content), { suitePath, replaceSuite });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -169,6 +183,44 @@ const cases = [
 
           const { code } = await cli.interrupt();
           assert.equal(code, 0, "expected exit code 0 after the last run passed");
+        } finally {
+          cli.kill();
+        }
+      }),
+  ],
+  [
+    "watch mode waits for a file that doesn't compile, and follows a file that the editor replaces",
+    () =>
+      withWatchDir("describe(", async (_dir, _writeSuite, { suitePath, replaceSuite }) => {
+        const cli = startCli(["-w", suitePath]);
+        try {
+          await cli.waitForOutput(WATCHING);
+          for (let save = 0; save < 3; save++) {
+            const mark = cli.output.length;
+            await replaceSuite(passingSuite);
+            await cli.waitForOutput(ALL_PASSED, mark);
+          }
+          const { code } = await cli.interrupt();
+          assert.equal(code, 0, "expected exit code 0 after the last run passed");
+        } finally {
+          cli.kill();
+        }
+      }),
+  ],
+  [
+    "watch mode runs again after a change during the first run, but not because of its own report",
+    () =>
+      withWatchDir(slowSuite, async (dir, writeSuite) => {
+        const cli = startCli(["-w", dir, "-o", path.join(dir, "reports", "report.json")]);
+        try {
+          await cli.waitForOutput("first run");
+          await writeSuite(passingSuite);
+          await cli.waitForOutput("Change detected");
+          await cli.waitForOutput(ALL_PASSED, cli.output.indexOf("Change detected"));
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          assert.equal(cli.output.split("Change detected").length, 2, "expected one more run");
+          const { code } = await cli.interrupt();
+          assert.equal(code, 0);
         } finally {
           cli.kill();
         }

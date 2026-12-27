@@ -13,7 +13,9 @@ function emit(message: AgentMessage): void {
 
 let running: Promise<RunSummary> | null = null;
 
+// The code under test can set exports of its own while the test files load.
 rpc.exports = {
+  ...rpc.exports,
   runTests(verbose: boolean = false, options: RunOptions = {}): Promise<RunSummary> {
     running ??= runTests(registry, emit, verbose, options).then((summary) => {
       emit({ type: "run-finished" });

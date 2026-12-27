@@ -63,4 +63,40 @@ describe("NdjsonReporter", () => {
       { type: "target-output", pid: 7, fd: 2, text: "oops\n" },
     ]);
   });
+
+  it("keeps a character whole that is split over two chunks, for each process and stream", () => {
+    const { ndjson, records } = reporter();
+    const euro = Buffer.from("\u20ac");
+    ndjson.targetOutput(7, 1, Buffer.concat([Buffer.from("a"), euro.subarray(0, 1)]));
+    ndjson.targetOutput(7, 2, Buffer.from("err"));
+    ndjson.targetOutput(8, 1, Buffer.from("other"));
+    ndjson.targetOutput(7, 1, euro.subarray(1, 2));
+    ndjson.targetOutput(7, 1, Buffer.concat([euro.subarray(2), Buffer.from("b")]));
+    expect(records()).toEqual([
+      { type: "target-output", pid: 7, fd: 1, text: "a" },
+      { type: "target-output", pid: 7, fd: 2, text: "err" },
+      { type: "target-output", pid: 8, fd: 1, text: "other" },
+      { type: "target-output", pid: 7, fd: 1, text: "\u20acb" },
+    ]);
+  });
+
+  it("reports an incomplete character when its stream ends, and starts a new stream without it", () => {
+    const { ndjson, records } = reporter();
+    ndjson.targetOutput(7, 1, Buffer.from([0x61, 0xe2]));
+    ndjson.targetOutput(7, 1, Buffer.alloc(0));
+    ndjson.targetOutput(7, 1, Buffer.from("b"));
+    expect(records().map((r) => r.text)).toEqual(["a", "\ufffd", "b"]);
+  });
+
+  it("escapes control characters in every record", () => {
+    const { ndjson, records } = reporter();
+    ndjson.error(new Error("no \u001b[2J\u202e"));
+    ndjson.targetOutput(7, 1, Buffer.from("\u001b]0;title\u0007\u009b31m\u202e\ttext\n"));
+    ndjson.event({ type: "suite", result: { name: "t/\u001b[31m.test.ts", status: "failed" } });
+    expect(records()).toEqual([
+      { type: "error", message: "no \\u001b[2J\\u202e" },
+      { type: "target-output", pid: 7, fd: 1, text: "\\u001b]0;title\\u0007\\u009b31m\\u202e\ttext\n" },
+      { type: "suite", name: "t/\\u001b[31m.test.ts", status: "failed" },
+    ]);
+  });
 });

@@ -11,18 +11,18 @@ Readers are technical: developers who test their Frida agents, and tools that re
 
 Each fact has **one** home. Everywhere else, link to it.
 
-| Topic                                                                                                    | Page                    |
-| -------------------------------------------------------------------------------------------------------- | ----------------------- |
-| What frida-test is, installation, a first test, the commands for the common cases, the index of the docs | `README.md`             |
-| Suites and tests, hooks, skipping and focusing, filtering by name, timeouts, crashes                     | `docs/writing-tests.md` |
-| Matchers, `.not`/`.resolves`/`.rejects`, how values are compared, failure diffs                          | `docs/matchers.md`      |
-| Mock functions and spies, `fridaTest.resume()`                                                           | `docs/mocking.md`       |
-| Options, environment variables, watch mode, `--isolate`, runtimes, bundling, exit codes, the compiler    | `docs/cli.md`           |
-| Reporters, the JSON report, NDJSON records                                                               | `docs/reports.md`       |
-| What a test file can do, what frida-test protects against                                                | `docs/security.md`      |
-| A short form of the user docs for a coding agent in a user's project (update it with the docs)           | `skills/frida-test/`    |
-| How to report a vulnerability                                                                            | `SECURITY.md`           |
-| Building, testing, CI, conventions (for contributors and tools)                                          | `AGENTS.md`, the skills |
+| Topic                                                                                                      | Page                    |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------- |
+| What frida-test is, installation, a first test, the commands for the common cases, the index of the docs   | `README.md`             |
+| Suites and tests, Java code on Android, hooks, skipping and focusing, filtering by name, timeouts, crashes | `docs/writing-tests.md` |
+| Matchers, `.not`/`.resolves`/`.rejects`, how values are compared, failure diffs                            | `docs/matchers.md`      |
+| Mock functions and spies, `fridaTest.resume()`                                                             | `docs/mocking.md`       |
+| Options, environment variables, watch mode, `--isolate`, runtimes, bundling, exit codes, the compiler      | `docs/cli.md`           |
+| Reporters, the JSON report, NDJSON records                                                                 | `docs/reports.md`       |
+| What a test file can do, what frida-test protects against                                                  | `docs/security.md`      |
+| A short form of the user docs for a coding agent in a user's project (update it with the docs)             | `skills/frida-test/`    |
+| How to report a vulnerability                                                                              | `SECURITY.md`           |
+| Building, testing, CI, conventions (for contributors and tools)                                            | `AGENTS.md`, the skills |
 
 Don't add a page for "more" or "additional" things. A new page needs a topic of its own and a row in the Documentation table of the README.
 

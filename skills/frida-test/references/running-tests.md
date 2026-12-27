@@ -59,7 +59,8 @@ By default all files run in one agent in one process: a file that throws while i
 
 - **The device or target is not found:** check with Frida's own tools (`frida-ls-devices`, `frida-ps -U -ai`) that the device is there and that the identifier is right.
 - **A test file does not compile or load:** the error is printed to stderr and the exit code is `1`. With `--isolate` it is a failed suite named after the file, and the other files still run.
-- **0 tests ran, exit code `0`:** no `*.test.ts` file is below the given directories, or `-g` matches nothing.
+- **No `*.test.ts` file below the given directories:** the run fails with exit code `1`.
+- **0 tests ran, exit code `0`:** `-g` matches nothing, or the files registered no tests while they loaded, e.g. because `describe()` is inside `Java.perform()`.
 - Add `-v` for verbose logging.
 
 ## Compiling Only

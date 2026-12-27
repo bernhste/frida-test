@@ -73,11 +73,68 @@ describe("bundleAgent", () => {
     expect(options.shell).toBe(false);
   });
 
-  it("imports the suites into the entrypoint by their absolute paths", async () => {
+  it("imports the suites into the entrypoint by their absolute paths, with the extension that tells a.test.ts from a.test.tsx", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
     await bundleAgent([suite], { keep: true });
     const [, args] = spawnSync.mock.calls[0];
-    expect(await readFile(args[args.length - 3], "utf8")).toContain(`import ${JSON.stringify(join(root, "a.test").replace(/\\/g, "/"))};`);
+    expect(await readFile(args[args.length - 3], "utf8")).toContain(
+      `import * as suite0 from ${JSON.stringify(join(root, "a.test.ts").replace(/\\/g, "/"))};`,
+    );
+  });
+
+  it("keeps the suites and the runtime of a project whose package.json says that its files have no side effects", async () => {
+    await writeFixture("package.json", JSON.stringify({ name: "fixture-project", sideEffects: false }));
+    const suites = [await writeFixture("a.test.ts", "// a"), await writeFixture("b.test.ts", "// b")];
+    await bundleAgent(suites, { keep: true });
+
+    const workDir = spawnSync.mock.calls[0][2].cwd;
+    expect(await readFile(join(workDir, "agentRuntime.ts"), "utf8")).toContain("export const suites: unknown[] = [suite0, suite1];");
+    expect(JSON.parse(await readFile(join(workDir, "package.json"), "utf8"))).toEqual({ type: "module" });
+  });
+
+  it("imports a suite of a folder whose name is a replacement pattern of String.replace", async () => {
+    await mkdir(join(root, "a$&b$$c$'d"));
+    const suite = await writeFixture("a$&b$$c$'d/a.test.ts", "// v1");
+    await bundleAgent([suite], { keep: true });
+    const [, args] = spawnSync.mock.calls[0];
+    expect(await readFile(args[args.length - 3], "utf8")).toContain(`from ${JSON.stringify(join(root, "a$&b$$c$'d", "a.test.ts"))};\n`);
+  });
+
+  it("turns off the type check of its own runtime files, not of the test files", async () => {
+    const suite = await writeFixture("a.test.ts", "// v1");
+    await bundleAgent([suite], { keep: true });
+
+    const workDir = spawnSync.mock.calls[0][2].cwd;
+    const runtimeFiles = (await readdir(workDir)).filter((name) => name.endsWith(".ts"));
+    expect(runtimeFiles).toEqual(expect.arrayContaining(["agentRuntime.ts", "globals.d.ts", "matchers.ts", "registry.ts"]));
+    for (const name of runtimeFiles) {
+      expect(await readFile(join(workDir, name), "utf8")).toMatch(/^\/\/ @ts-nocheck\n/);
+    }
+    expect(await readFile(suite, "utf8")).toBe("// v1");
+  });
+
+  it("compiles with the project's tsconfig.json, except for the options of its build output", async () => {
+    await writeFixture("tsconfig.json", "{}");
+    await bundleAgent([await writeFixture("a.test.ts", "// v1")], { keep: true });
+
+    const config = JSON.parse(await readFile(join(spawnSync.mock.calls[0][2].cwd, "tsconfig.json"), "utf8")) as Record<string, unknown>;
+    expect(config).toEqual({
+      extends: join(root, "tsconfig.json"),
+      compilerOptions: {
+        rootDir: root,
+        composite: null,
+        tsBuildInfoFile: null,
+        sourceMap: null,
+        inlineSources: null,
+        sourceRoot: null,
+        mapRoot: null,
+        declarationMap: null,
+        emitDeclarationOnly: null,
+        isolatedDeclarations: null,
+      },
+      include: [],
+      exclude: [],
+    });
   });
 
   it("removes the temporary workdir unless keep is set", async () => {
@@ -143,6 +200,16 @@ describe("bundleAgent", () => {
       spawnSync.mockImplementationOnce((cmd, args, options) => ({ ...spawnSync.getMockImplementation()!(cmd, args, options), stdout: "note" }));
       await bundleAgent([await writeFixture("a.test.ts", "// v1")]);
       expect(printed()).toBe("note\n");
+    });
+
+    it("escapes control characters of a test file in frida-compile's output, but keeps the compiler's colours", async () => {
+      const stdout =
+        "\u001b[36m\u001b[1ma.test.ts\u001b[22m\u001b[39m - \u001b[31m\u001b[1merror\u001b[22m\u001b[39m: '\u001b]0;title\u0007\u001b[2J\u001b[8m\u202e'\n";
+      spawnSync.mockImplementationOnce(() => ({ status: 1, signal: null, stdout, stderr: "" }));
+      await expect(bundleAgent([await writeFixture("a.test.ts", "x")])).rejects.toThrow(/exited with code 1/);
+      expect(printed()).toBe(
+        "\u001b[36m\u001b[1ma.test.ts\u001b[22m\u001b[39m - \u001b[31m\u001b[1merror\u001b[22m\u001b[39m: '\\u001b]0;title\\u0007\\u001b[2J\\u001b[8m\\u202e'\n",
+      );
     });
 
     it("explains a Frida binding built without its compiler backend", async () => {

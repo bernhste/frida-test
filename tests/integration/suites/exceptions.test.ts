@@ -39,6 +39,17 @@ describe("Exception", () => {
       }).toThrow(/^zapp/);
     });
 
+    it("should give the same answer every time for a global or sticky regular expression", () => {
+      for (const pattern of [/zapp/g, /zapp/y]) {
+        const thrower = () => {
+          throw new Error("zapp");
+        };
+        expect(thrower).toThrow(pattern);
+        expect(thrower).toThrow(pattern);
+        expect(() => expect(thrower).not.toThrow(pattern)).toThrow("not to throw");
+      }
+    });
+
     it("should reject when the message does not match the regular expression", () => {
       expect(() => {
         expect(() => {

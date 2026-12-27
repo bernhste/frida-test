@@ -5,9 +5,11 @@ const usage = `
   Usage: node .github/scripts/summarize-test-results.mjs <report> <title>
 
   Renders the JSON report of \`frida-test -o <report>\` as Markdown. In GitHub Actions it writes to $GITHUB_STEP_SUMMARY,
-  links each failed test to its source line and annotates that line with the failure.
+  links each failed test to its source line and annotates that line with the failure. Exits with 1 unless the report
+  shows a run that passed.
 `;
 
+const PASSED = "✅ Passed";
 const ICONS = { passed: "✅", failed: "❌", skipped: "⏭️" };
 // Failure output beyond this is cut so the summary stays below GitHub's 1 MiB limit.
 const MAX_ERROR_CHARS = 4000;
@@ -22,20 +24,12 @@ function collectTests(report) {
       }
       return;
     }
-    tests.push({
-      group,
-      name: names.join(" › ") || group,
-      status: result.status,
-      durationMs: result.durationMs ?? 0,
-      message: failureText(result),
-      location: result.location,
-      output: (result.output ?? []).map((entry) => `${entry.level}: ${entry.text}`).join("\n"),
-    });
+    tests.push({ group, name: names.join(" › ") || group, status: result.status, durationMs: result.durationMs ?? 0 });
   };
   for (const suite of report.testSuitesResults ?? []) {
     const result = suite.testResult;
     if (!result) {
-      tests.push({ group: suite.name, name: suite.name, status: suite.status, durationMs: 0, message: "", output: "" });
+      tests.push({ group: suite.name, name: suite.name, status: suite.status, durationMs: 0 });
     } else if (result.children?.length) {
       // The suite's root result is the file itself, so its name is not repeated per test.
       for (const child of result.children) {
@@ -46,6 +40,38 @@ function collectTests(report) {
     }
   }
   return tests;
+}
+
+function countTests(result) {
+  return result.children ? result.children.reduce((count, child) => count + countTests(child), 0) : 1;
+}
+
+function collectFailures(report) {
+  const failures = [];
+  const walk = (path, result) => {
+    // A describe() with an error of its own stands for its tests, which all carry the same generated error.
+    if (result.children?.length && !result.error) {
+      for (const child of result.children.filter((entry) => entry.status === "failed")) {
+        walk([...path, child.name], child);
+      }
+      return;
+    }
+    const failedWithIt = result.children?.length ? `${countTests(result)} test(s) of it failed with it` : "";
+    failures.push({
+      path,
+      message: [failureText(result), failedWithIt].filter(Boolean).join("\n"),
+      location: result.location,
+      output: (result.output ?? []).map((entry) => `${entry.level}: ${entry.text}`).join("\n"),
+    });
+  };
+  for (const suite of (report.testSuitesResults ?? []).filter((entry) => entry.status === "failed")) {
+    const found = failures.length;
+    walk([suite.name], suite.testResult ?? {});
+    if (failures.length === found) {
+      failures.push({ path: [suite.name], message: "The suite failed, but none of its tests did", output: "" });
+    }
+  }
+  return failures;
 }
 
 function failureText(result) {
@@ -67,7 +93,12 @@ function failureText(result) {
 }
 
 function escapeHtml(text) {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  // All of these texts stand on one line, and a line break in one could start a heading or a table row of its own.
+  return text
+    .replace(/\s*[\r\n]+\s*/g, " ")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
 }
 
 function formatDuration(ms) {
@@ -96,20 +127,26 @@ function sourceLink(location) {
   return label;
 }
 
-function annotation(test) {
+function annotation(failure) {
   // Test names and messages come from the test file: unescaped, a line break in them could start a workflow command.
   const escapeData = (text) => text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
   const escapeProperty = (text) => escapeData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
-  const message = test.message.length > MAX_ERROR_CHARS ? `${test.message.slice(0, MAX_ERROR_CHARS)}\n…` : test.message;
-  const title = escapeProperty(`${test.group} › ${test.name}`);
-  return `::error file=${escapeProperty(test.location.file)},line=${test.location.line},title=${title}::${escapeData(message)}`;
+  const message = failure.message.length > MAX_ERROR_CHARS ? `${failure.message.slice(0, MAX_ERROR_CHARS)}\n…` : failure.message;
+  const title = escapeProperty(failure.path.join(" › "));
+  return `::error file=${escapeProperty(failure.location.file)},line=${failure.location.line},title=${title}::${escapeData(message)}`;
 }
 
-function render(report, tests, title) {
+function verdictOf(report, failures) {
+  if (failures.length > 0 || report.failed > 0 || report.aborted) {
+    return "❌ Failed";
+  }
+  return report.total > 0 ? PASSED : "❌ No tests";
+}
+
+function render(report, failures, verdict, title) {
+  const tests = collectTests(report);
   const count = (status) => tests.filter((test) => test.status === status).length;
-  const failures = tests.filter((test) => test.status === "failed");
-  const failedRun = failures.length > 0 || report.aborted;
-  const out = [`## ${title}: ${failedRun ? "❌ Failed" : "✅ Passed"}`, ""];
+  const out = [`## ${title}: ${verdict}`, ""];
   out.push("| Total | ✅ Passed | ❌ Failed | ⏭️ Skipped | ⏱️ Duration |", "| ---: | ---: | ---: | ---: | ---: |");
   out.push(`| ${tests.length} | ${count("passed")} | ${count("failed")} | ${count("skipped")} | ${formatDuration(report.durationMs ?? 0)} |`, "");
   if (report.aborted) {
@@ -121,14 +158,15 @@ function render(report, tests, title) {
 
   if (failures.length > 0) {
     out.push("### Failures", "");
-    for (const test of failures) {
-      out.push(`<details><summary>❌ <code>${escapeHtml(test.group)}</code> › ${escapeHtml(test.name)}</summary>`, "");
-      if (test.location) {
-        out.push(sourceLink(test.location), "");
+    for (const { path, message, location, output } of failures) {
+      const [group, ...names] = path.map(escapeHtml);
+      out.push(`<details><summary>❌ ${[`<code>${group}</code>`, ...names].join(" › ")}</summary>`, "");
+      if (location) {
+        out.push(sourceLink(location), "");
       }
-      out.push(codeBlock(test.message || "(no details)"), "");
-      if (test.output) {
-        out.push("Logged:", "", codeBlock(test.output), "");
+      out.push(codeBlock(message || "(no details)"), "");
+      if (output) {
+        out.push("Logged:", "", codeBlock(output), "");
       }
       out.push("</details>", "");
     }
@@ -149,6 +187,15 @@ function render(report, tests, title) {
   return out.join("\n");
 }
 
+async function readReport(reportPath) {
+  try {
+    const report = JSON.parse(await readFile(reportPath, "utf8"));
+    return Array.isArray(report?.testSuitesResults) ? report : null;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const [reportPath, title] = process.argv.slice(2);
   if (!reportPath || !title) {
@@ -157,15 +204,17 @@ async function main() {
     return;
   }
 
-  const json = await readFile(reportPath, "utf8").catch(() => "");
-  let tests = [];
+  const report = await readReport(reportPath);
+  let failures = [];
   let markdown;
-  if (json.trim() === "") {
-    markdown = `## ${title}: ❌ No results\n\n\`${reportPath}\` was not written, the tests did not run to completion.\n`;
+  if (report) {
+    failures = collectFailures(report);
+    const verdict = verdictOf(report, failures);
+    markdown = render(report, failures, verdict, title);
+    process.exitCode = verdict === PASSED ? 0 : 1;
   } else {
-    const report = JSON.parse(json);
-    tests = collectTests(report);
-    markdown = render(report, tests, title);
+    markdown = `## ${title}: ❌ No results\n\n\`${reportPath}\` is missing or not a complete report, the tests did not run to completion.\n`;
+    process.exitCode = 1;
   }
 
   const summaryFile = process.env.GITHUB_STEP_SUMMARY;
@@ -174,10 +223,8 @@ async function main() {
     return;
   }
   await appendFile(summaryFile, `${markdown}\n`, "utf8");
-  for (const test of tests) {
-    if (test.status === "failed" && test.location) {
-      console.log(annotation(test));
-    }
+  for (const failure of failures.filter(({ location }) => location)) {
+    console.log(annotation(failure));
   }
 }
 

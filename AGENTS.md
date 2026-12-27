@@ -15,7 +15,7 @@ The codebase is split into two distinct runtimes with strict boundaries:
    - Runs **inside the instrumented target process** on Frida's GumJS runtime (not Node.js).
    - **Never import `node:*` built-ins or Node-only packages** in `src/agent-runtime/`. Only standard ES2024 features and Frida Gum globals (`send`, `rpc.exports`, `Process`, `Memory`, `Module`, `Interceptor`, `Java`, `ObjC`, etc.) are available at runtime.
    - **It runs on QuickJS and on V8**, which differ in error messages, stack formats and timing. CI runs every agent suite on both (`--runtime qjs|v8`).
-   - Shipped as raw `.ts` / `.d.ts` source in the npm package (`"files"` in `package.json`) and **excluded from `tsconfig.json`**. `npm run build` does **not** compile or typecheck `src/agent-runtime/`; it is compiled by `frida-compile` when bundling test suites.
+   - Shipped as raw `.ts` / `.d.ts` source in the npm package (`"files"` in `package.json`) and **excluded from `tsconfig.json`**. `npm run build` does **not** compile or typecheck `src/agent-runtime/`; it is compiled by `frida-compile` when bundling test suites, with the type check turned off (`// @ts-nocheck` in the copies), so that the compiler options of a user's project don't apply to it. `npm run check` type checks it.
    - Preserve the `/// IMPORT TESTS SUITES ///` marker in `src/agent-runtime/agentRuntime.ts`: `src/host/bundler.ts` replaces it with static imports for each collected test file.
 
 3. **Host-Agent Wire Protocol (`src/host/protocol.ts`)**
@@ -47,7 +47,7 @@ The split is by what a test needs, not by how much of the tool it covers: **unit
 
 - **Build host code**: `npm run build` (`tsc -b`)
 - **Clean build artifacts**: `npm run clean`
-- **Run all static checks** (no device needed, no tests): `npm run check`. It runs the checks of `scripts/check.mjs` at the same time and prints one line per check, and the output and command of a failed one: the build, the type check of the unit tests (`@swc/jest` does not typecheck), Prettier, a dry-run compile of `src/agent-runtime/` and the integration suites with `frida-compile`, and the rules of this file that no other tool checks (the imports of `src/agent-runtime/`, `protocol.ts` and the integration tests, and em dashes). `npm run check -- -l` lists them, `npm run check -- prettier conventions` runs only these.
+- **Run all static checks** (no device needed, no tests): `npm run check`. It runs the checks of `scripts/check.mjs` at the same time and prints one line per check, and the output and command of a failed one: the build, the type check of the unit tests (`@swc/jest` does not typecheck), Prettier, the type check of `src/agent-runtime/` (`tsconfig.agent-runtime.json`), a dry-run compile of it and the integration suites with `frida-compile`, and the rules of this file that no other tool checks (the imports of `src/agent-runtime/`, `protocol.ts` and the integration tests, and em dashes). `npm run check -- -l` lists them, `npm run check -- prettier conventions` runs only these.
 - **Fix the formatting**: `npm run format`
 - **Run host unit tests**: `npm run test:unit`
 - **Run all Android integration tests** (suites, then CLI checks): `npm run test:integration:android`
@@ -86,7 +86,8 @@ Run commands that don't depend on each other at the same time, and run anything 
 - **Pins:** CI uses Node 24, the minimum of `engines` (`.github/actions/setup-node`). The iOS jobs pin macOS (the runner label), Xcode and the Simulator's iOS version: change them together. Actions are pinned to their exact version (`actions/checkout@v7.0.1`), not to a major version or a commit SHA; Dependabot proposes the updates, also for the composite actions in `.github/actions/`.
 - **Security:** no `pull_request_target`; `permissions: contents: read` at the top and more only on the job that needs it; `persist-credentials: false` on every checkout; values of the event (`${{ github.event.* }}`, workflow inputs) go into `env:`, never into a `run:` script; a job that can publish or write installs no dependencies and checks out no code.
 - **Caches:** a job that saves or restores a cache which a macOS job uses runs on an Avrea runner, as `actions/cache` there uses Avrea's cache, which GitHub-hosted runners don't see.
-- A test summary comes from `.github/scripts/summarize-test-results.mjs`, which reads the JSON report of `frida-test -o`: keep it working when the report format changes.
+- A test summary comes from `.github/scripts/summarize-test-results.mjs`, which reads the JSON report of `frida-test -o`: keep it working when the report format changes. It exits with `1` unless the report shows a run that passed, so a missing report or 0 tests fail the step.
+- The Android jobs test the installed package, not this repository: `FRIDA_TEST_CLI` is the path of its `bin/frida-test.js`. The CLI checks use it too, and the repository's own build when it isn't set.
 
 ## Coding & Maintenance Conventions
 

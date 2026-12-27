@@ -1,4 +1,4 @@
-import { bridgeObjectKind, describeThrown, formatValue, fridaRecord, fridaValueType, type BridgeObjectKind } from "./format.js";
+import { bridgeObjectKind, describeThrown, enumerableSymbols, formatValue, fridaRecord, fridaValueType, type BridgeObjectKind } from "./format.js";
 import { isMock, type Mock } from "./mock.js";
 
 export type Containable<T> = T extends readonly (infer U)[] ? U : T extends ReadonlySet<infer U> ? U : T extends string ? string : never;
@@ -74,8 +74,20 @@ const assert = (condition: boolean, message: string): void => {
   if (!condition) throw new AssertionError(message);
 };
 
-const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
+function sameItems(a: ArrayLike<unknown>, b: ArrayLike<unknown>): boolean {
+  const { length } = a;
+  if (length !== b.length) return false;
+  const isFloat = Object.prototype.toString.call(a).startsWith("[object Float");
+  for (let i = 0; i < length; i++) {
+    // The operator is faster than the call, which only the NaN and -0 of floating-point numbers need.
+    if (isFloat ? !Object.is(a[i], b[i]) : a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 const viewBytes = (view: DataView): Uint8Array => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+const isSharedArrayBuffer = (value: object): boolean => typeof SharedArrayBuffer === "function" && value instanceof SharedArrayBuffer;
+const isTypedArray = (value: object): value is Uint8Array => ArrayBuffer.isView(value) && !(value instanceof DataView);
 
 type BridgeObject = { $isSameObject(other: object): boolean; class: BridgeObject; equals(other: object): boolean };
 
@@ -93,22 +105,71 @@ function sameBridgeObject(a: object, b: object, kind: BridgeObjectKind): boolean
   }
 }
 
-function valueEqual(a: object, b: object): boolean | undefined {
+function valueEqual(a: object, b: object, plain: boolean): boolean | undefined {
   const bridgeA = bridgeObjectKind(a);
   const bridgeB = bridgeObjectKind(b);
   if (bridgeA !== undefined || bridgeB !== undefined) return bridgeA === bridgeB && sameBridgeObject(a, b, bridgeA!);
+  if (plain) return undefined;
   const fridaA = fridaValueType(a);
   const fridaB = fridaValueType(b);
   if (fridaA !== undefined || fridaB !== undefined) return fridaA === fridaB && (a as { equals(other: object): boolean }).equals(b);
   if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
-    return a instanceof ArrayBuffer && b instanceof ArrayBuffer && sameBytes(new Uint8Array(a), new Uint8Array(b));
+    return a instanceof ArrayBuffer && b instanceof ArrayBuffer && sameItems(new Uint8Array(a), new Uint8Array(b));
   }
-  if (a instanceof DataView || b instanceof DataView) return a instanceof DataView && b instanceof DataView && sameBytes(viewBytes(a), viewBytes(b));
+  if (isSharedArrayBuffer(a) || isSharedArrayBuffer(b)) {
+    return isSharedArrayBuffer(a) && isSharedArrayBuffer(b) && sameItems(new Uint8Array(a as ArrayBuffer), new Uint8Array(b as ArrayBuffer));
+  }
+  if (a instanceof DataView || b instanceof DataView) return a instanceof DataView && b instanceof DataView && sameItems(viewBytes(a), viewBytes(b));
   return undefined;
 }
 
-const isComparedByValue = (value: object): boolean =>
-  fridaValueType(value) !== undefined || value instanceof ArrayBuffer || value instanceof DataView || bridgeObjectKind(value) !== undefined;
+const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
+
+// These can't be instances of a class that needs a comparison of its own.
+function isPlain(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === Array.prototype || prototype === null;
+}
+
+const isBoxed = (value: object): boolean =>
+  value instanceof Number || value instanceof String || value instanceof Boolean || value instanceof Symbol || value instanceof BigInt;
+
+// The instances of these are described by their properties, or have a comparison of their own.
+const STRUCTURAL_CLASSES = ["Object", "Array", "Error", "Iterator", "Number", "String", "Boolean", "Symbol", "BigInt"];
+// The instances of these are equal in Jest, although they hide their state.
+const OPAQUE_STANDARD_CLASSES = ["Promise", "WeakRef", "WeakMap", "WeakSet", "FinalizationRegistry"];
+const STANDARD_CLASSES: ReadonlySet<unknown> = new Set([...STRUCTURAL_CLASSES, ...OPAQUE_STANDARD_CLASSES]);
+
+// The classes of Frida. This module loads before the test files, which can add their own classes to globalThis.
+const NATIVE_PROTOTYPES: ReadonlySet<object> = new Set(
+  Object.getOwnPropertyNames(globalThis)
+    .filter((name) => !STANDARD_CLASSES.has(name))
+    .map((name) => Object.getOwnPropertyDescriptor(globalThis, name)?.value?.prototype)
+    .filter((prototype) => isObject(prototype) && !(prototype instanceof Error)),
+);
+
+// An object of Frida without keys (e.g. a File) doesn't show its state, so it can only equal itself.
+function hidesItsState(value: object): boolean {
+  if (isPlain(value) || comparedKeys(value).length > 0) return false;
+  for (let prototype = Object.getPrototypeOf(value); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
+    if (NATIVE_PROTOTYPES.has(prototype)) return true;
+  }
+  return false;
+}
+
+const isComparedAsAWhole = (value: object): boolean =>
+  bridgeObjectKind(value) !== undefined ||
+  (!isPlain(value) &&
+    (fridaValueType(value) !== undefined ||
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof ArrayBuffer ||
+      ArrayBuffer.isView(value) ||
+      isSharedArrayBuffer(value) ||
+      isBoxed(value) ||
+      hidesItsState(value)));
 
 function comparable(a: object, b: object): [object, object] | undefined {
   const recordA = fridaRecord(a);
@@ -122,109 +183,218 @@ const errorsDiffer = (a: object, b: object): boolean =>
   (a instanceof Error || b instanceof Error) && !(a instanceof Error && b instanceof Error && a.name === b.name && a.message === b.message);
 
 // QuickJS attaches source location properties as enumerable keys on Error instances.
-const ERROR_LOCATION_KEYS: ReadonlySet<string> = new Set(["fileName", "lineNumber", "columnNumber", "stack"]);
+const ERROR_LOCATION_KEYS: ReadonlySet<PropertyKey> = new Set(["fileName", "lineNumber", "columnNumber", "stack"]);
 
-const comparedKeys = (value: object): string[] =>
-  value instanceof Error ? Object.keys(value).filter((key) => !ERROR_LOCATION_KEYS.has(key)) : Object.keys(value);
+function comparedKeys(value: object): PropertyKey[] {
+  const names = Object.keys(value);
+  const symbols = enumerableSymbols(value);
+  const keys: PropertyKey[] = symbols.length === 0 ? names : [...names, ...symbols];
+  return value instanceof Error ? keys.filter((key) => !ERROR_LOCATION_KEYS.has(key)) : keys;
+}
 
-const deepEqual = (a: unknown, b: unknown, seen: Array<[unknown, unknown]> = []): boolean => {
+// The pairs that are compared, or being compared further up. Taking them as equal ends a cycle, and compares a shared object only once.
+class SeenPairs {
+  private readonly partners = new Map<object, Set<object>>();
+  private readonly added: Array<[object, object]> = [];
+
+  get size(): number {
+    return this.added.length;
+  }
+
+  has(a: object, b: object): boolean {
+    return this.partners.get(a)?.has(b) === true;
+  }
+
+  add(a: object, b: object): void {
+    const partners = this.partners.get(a);
+    if (partners === undefined) this.partners.set(a, new Set([b]));
+    else partners.add(b);
+    this.added.push([a, b]);
+  }
+
+  // Once a pair differs, the pairs found equal below it don't count: they can rest on the assumption that it is equal.
+  forgetFrom(size: number): void {
+    for (const [a, b] of this.added.splice(size)) this.partners.get(a)?.delete(b);
+  }
+}
+
+function deepEqual(a: unknown, b: unknown, seen?: SeenPairs): boolean {
   if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (!isObject(a) || !isObject(b)) return false;
 
-  const byValue = valueEqual(a, b);
+  const plain = isPlain(a) && isPlain(b);
+  const byValue = valueEqual(a, b, plain);
   if (byValue !== undefined) return byValue;
-  if (errorsDiffer(a, b)) return false;
-  if (fridaRecord(a) !== undefined || fridaRecord(b) !== undefined) {
-    const records = comparable(a, b);
-    return records !== undefined && deepEqual(records[0], records[1], seen);
-  }
-
-  const tagA = Object.prototype.toString.call(a);
-  const tagB = Object.prototype.toString.call(b);
-  if (tagA !== tagB) return false;
-
-  if (a instanceof Date) return a.getTime() === (b as Date).getTime();
-  if (a instanceof RegExp) return a.source === (b as RegExp).source && a.flags === (b as RegExp).flags;
-
-  if (seen.some(([sa, sb]) => sa === a && sb === b)) return true;
-  const nextSeen: Array<[unknown, unknown]> = [...seen, [a, b]];
-
-  if (a instanceof Map) {
-    const bm = b as Map<unknown, unknown>;
-    if (a.size !== bm.size) return false;
-    for (const [key, val] of a) {
-      if (!bm.has(key) || !deepEqual(val, bm.get(key), nextSeen)) return false;
+  if (!plain) {
+    if (errorsDiffer(a, b)) return false;
+    if (fridaRecord(a) !== undefined || fridaRecord(b) !== undefined) {
+      const records = comparable(a, b);
+      return records !== undefined && deepEqual(records[0], records[1], seen);
     }
-    return true;
+  }
+  if (Object.prototype.toString.call(a) !== Object.prototype.toString.call(b)) return false;
+  if (!plain) {
+    if (a instanceof Date) return a.getTime() === (b as Date).getTime();
+    if (a instanceof RegExp) return a.source === (b as RegExp).source && a.flags === (b as RegExp).flags;
   }
 
-  if (a instanceof Set) {
-    // Consume matched elements so duplicate-shaped items in `a` can't match the same item in `b`.
-    const remaining = [...(b as Set<unknown>)];
-    if (a.size !== remaining.length) return false;
-    for (const val of a) {
-      const index = remaining.findIndex((other) => deepEqual(val, other, nextSeen));
-      if (index === -1) return false;
-      remaining.splice(index, 1);
-    }
-    return true;
+  if (seen?.has(a, b)) return true;
+  const isCollection = a instanceof Map || a instanceof Set;
+  const nested = isCollection ? [] : keysOfNestedValues(a, b);
+  if (nested === undefined) return false;
+  if (!isCollection && nested.length === 0) return true;
+
+  seen ??= new SeenPairs();
+  const { size } = seen;
+  seen.add(a, b);
+  const equal =
+    a instanceof Map
+      ? sameEntries(a, b as Map<unknown, unknown>, seen)
+      : a instanceof Set
+        ? sameMembers(a, b as Set<unknown>, seen)
+        : sameValues(a, b, nested, seen);
+  if (!equal) seen.forgetFrom(size);
+  return equal;
+}
+
+// Compares all but the values that are objects on both sides: undefined when there is a difference, otherwise the keys that are left to compare.
+function keysOfNestedValues(a: object, b: object): PropertyKey[] | undefined {
+  let keysA = comparedKeys(a);
+  let keysB = comparedKeys(b);
+  if (isTypedArray(a) && isTypedArray(b)) {
+    if (!sameItems(a, b)) return undefined;
+    keysA = keysA.slice(a.length);
+    keysB = keysB.slice(b.length);
+  } else if (hidesItsState(a) || hidesItsState(b) || (isBoxed(a) && !Object.is(a.valueOf(), b.valueOf()))) {
+    return undefined;
   }
 
-  const ra = a as Record<string, unknown>;
-  const rb = b as Record<string, unknown>;
-  const keysA = comparedKeys(ra).filter((k) => ra[k] !== undefined);
-  const keysB = comparedKeys(rb).filter((k) => rb[k] !== undefined);
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((k) => deepEqual(ra[k], rb[k], nextSeen));
-};
+  const ra = a as Record<PropertyKey, unknown>;
+  const rb = b as Record<PropertyKey, unknown>;
+  keysA = keysA.filter((key) => ra[key] !== undefined);
+  keysB = keysB.filter((key) => rb[key] !== undefined);
+  if (keysA.length !== keysB.length) return undefined;
+  const nested: PropertyKey[] = [];
+  for (const key of keysA) {
+    if (!Object.hasOwn(rb, key)) return undefined;
+    const valueA = ra[key];
+    const valueB = rb[key];
+    if (Object.is(valueA, valueB)) continue;
+    if (!isObject(valueA) || !isObject(valueB)) return undefined;
+    nested.push(key);
+  }
+  return nested;
+}
+
+// A plain loop, as every callback between two levels brings a deeply nested value closer to a stack overflow, which ends the target on QuickJS.
+function sameValues(a: object, b: object, keys: readonly PropertyKey[], seen: SeenPairs): boolean {
+  for (const key of keys) {
+    if (!deepEqual((a as Record<PropertyKey, unknown>)[key], (b as Record<PropertyKey, unknown>)[key], seen)) return false;
+  }
+  return true;
+}
+
+function sameEntries(a: Map<unknown, unknown>, b: Map<unknown, unknown>, seen: SeenPairs): boolean {
+  if (a.size !== b.size) return false;
+  const matched = new Set<unknown>();
+  const unmatched: Array<[object, unknown]> = [];
+  for (const [key, value] of a) {
+    if (b.has(key) && deepEqual(value, b.get(key), seen)) matched.add(key);
+    else if (isObject(key)) unmatched.push([key, value]);
+    else return false;
+  }
+  if (unmatched.length === 0) return true;
+  // Each entry of b can match only one of a.
+  const remaining = [...b].filter(([key]) => !matched.has(key));
+  for (const [key, value] of unmatched) {
+    const index = remaining.findIndex(([otherKey, otherValue]) => deepEqual(key, otherKey, seen) && deepEqual(value, otherValue, seen));
+    if (index === -1) return false;
+    remaining.splice(index, 1);
+  }
+  return true;
+}
+
+function sameMembers(a: Set<unknown>, b: Set<unknown>, seen: SeenPairs): boolean {
+  if (a.size !== b.size) return false;
+  const unmatched: object[] = [];
+  for (const value of a) {
+    if (b.has(value)) continue;
+    if (!isObject(value)) return false;
+    unmatched.push(value);
+  }
+  if (unmatched.length === 0) return true;
+  // Each member of b can match only one of a.
+  const remaining = [...b].filter((value) => isObject(value) && !a.has(value));
+  for (const value of unmatched) {
+    const index = remaining.findIndex((other) => deepEqual(value, other, seen));
+    if (index === -1) return false;
+    remaining.splice(index, 1);
+  }
+  return true;
+}
+
+const sameArguments = (call: readonly unknown[], expected: readonly unknown[]): boolean =>
+  call.length === expected.length && deepEqual(call, expected);
 
 function assertIsNumber(value: unknown, label: string): asserts value is number {
   assert(typeof value === "number", `Expected ${label} to be a number`);
 }
 
-const partialMatch = (actual: unknown, expected: unknown, seen: Array<[unknown, unknown]> = []): boolean => {
+function partialMatch(actual: unknown, expected: unknown, seen?: SeenPairs): boolean {
   if (Object.is(actual, expected)) return true;
-  if (typeof expected !== "object" || expected === null) return deepEqual(actual, expected);
-  if (typeof actual !== "object" || actual === null) return false;
-  if (fridaRecord(actual) !== undefined || fridaRecord(expected) !== undefined) {
+  if (!isObject(actual) || !isObject(expected)) return false;
+  if (fridaRecord(expected) !== undefined) {
     const records = comparable(actual, expected);
     return records !== undefined && partialMatch(records[0], records[1], seen);
   }
-  if (expected instanceof Date || expected instanceof RegExp || expected instanceof Map || expected instanceof Set || isComparedByValue(expected)) {
-    return deepEqual(actual, expected);
-  }
+  if (isComparedAsAWhole(expected)) return deepEqual(actual, expected);
   if (expected instanceof Error && errorsDiffer(actual, expected)) return false;
 
-  if (seen.some(([sa, se]) => sa === actual && se === expected)) return true;
-  const nextSeen: Array<[unknown, unknown]> = [...seen, [actual, expected]];
+  seen ??= new SeenPairs();
+  if (seen.has(actual, expected)) return true;
+  const { size } = seen;
+  seen.add(actual, expected);
+  const matches = containsProperties(actual, expected, seen);
+  if (!matches) seen.forgetFrom(size);
+  return matches;
+}
 
+function containsProperties(actual: object, expected: object, seen: SeenPairs): boolean {
   if (Array.isArray(expected)) {
     if (!Array.isArray(actual) || actual.length !== expected.length) return false;
-    return expected.every((item, i) => partialMatch(actual[i], item, nextSeen));
+    for (let i = 0; i < expected.length; i++) {
+      if (!partialMatch(actual[i], expected[i], seen)) return false;
+    }
+    return true;
   }
 
-  const ra = actual as Record<string, unknown>;
-  const re = expected as Record<string, unknown>;
-  return comparedKeys(re).every((key) => Object.hasOwn(ra, key) && partialMatch(ra[key], re[key], nextSeen));
-};
+  const ra = actual as Record<PropertyKey, unknown>;
+  const re = expected as Record<PropertyKey, unknown>;
+  for (const key of comparedKeys(re)) {
+    // Classes, and Frida's objects on QuickJS, have their properties as getters of the prototype.
+    if (!(Object.hasOwn(ra, key) || key in ra) || !partialMatch(ra[key], re[key], seen)) return false;
+  }
+  return true;
+}
 
 function parseKeyPath(keyPath: KeyPath): Array<string | number> {
   if (Array.isArray(keyPath)) return [...keyPath];
-  return (keyPath as string).split(".").map((segment) => (/^\d+$/.test(segment) ? Number(segment) : segment));
+  return (keyPath as string).split(".");
 }
 
 function resolvePath(obj: unknown, path: readonly (string | number)[]): { found: boolean; value: unknown } {
   let current = obj;
   for (const key of path) {
-    if (current === null || current === undefined || (typeof current !== "object" && typeof current !== "function")) {
-      return { found: false, value: undefined };
-    }
-    const container = current as Record<string | number, unknown>;
+    if (!isObject(current) && typeof current !== "function" && typeof current !== "string") return { found: false, value: undefined };
+    const container = Object(current) as Record<string | number, unknown>;
     if (!(key in container)) return { found: false, value: undefined };
     current = container[key];
   }
   return { found: true, value: current };
 }
+
+// Clone RegExp so stateful /g or /y lastIndex doesn't affect repeated checks.
+const matchesPattern = (text: string, pattern: RegExp): boolean => new RegExp(pattern.source, pattern.flags).test(text);
 
 export function matchesThrown(caught: unknown, errorMatch: ErrorMatch): boolean {
   if (typeof errorMatch === "string") {
@@ -233,7 +403,7 @@ export function matchesThrown(caught: unknown, errorMatch: ErrorMatch): boolean 
   }
   if (errorMatch instanceof RegExp) {
     const message = caught instanceof Error ? caught.message : String(caught);
-    return errorMatch.test(message);
+    return matchesPattern(message, errorMatch);
   }
   if (errorMatch instanceof Error) {
     return caught instanceof Error && caught.message === errorMatch.message;
@@ -324,7 +494,8 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
     toBeCloseTo: (expected, numDigits = 2) => {
       assertIsNumber(actual, "actual");
       assertIsNumber(expected, "expected");
-      const pass = Math.abs(expected - actual) < Math.pow(10, -numDigits) / 2;
+      // Infinity - Infinity is NaN.
+      const pass = actual === expected || Math.abs(expected - actual) < Math.pow(10, -numDigits) / 2;
       check(pass, () => `Expected ${actual} ${phrase} be close to ${expected} (within ${numDigits} digit(s))`);
     },
 
@@ -343,8 +514,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       assert(typeof expected === "string" || expected instanceof RegExp, "Expected a string or RegExp to match against");
       if (typeof actual !== "string") throw new AssertionError(`toMatch() expects a string but received ${describeCaught(actual)}`);
       const text = actual as string;
-      // Clone RegExp so stateful /g or /y lastIndex doesn't affect repeated checks.
-      const matches = typeof expected === "string" ? text.includes(expected) : new RegExp(expected.source, expected.flags).test(text);
+      const matches = typeof expected === "string" ? text.includes(expected) : matchesPattern(text, expected);
       compare(
         matches,
         () => `Expected ${formatValue(text)} ${phrase} match ${typeof expected === "string" ? formatValue(expected) : String(expected)}`,
@@ -443,7 +613,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
     toHaveBeenCalledWith: (...expected: unknown[]) => {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       const calls = (actual as Mock).mock.calls;
-      const match = compute("toHaveBeenCalledWith", () => calls.some((args) => deepEqual(args, expected)));
+      const match = compute("toHaveBeenCalledWith", () => calls.some((args) => sameArguments(args, expected)));
       compare(
         match,
         () => `Expected mock ${phrase} have been called with ${looseValue(expected)} but got ${looseValue(calls)}`,
@@ -462,7 +632,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       const calls = (actual as Mock).mock.calls;
       const last = calls[calls.length - 1];
-      const match = calls.length > 0 && compute("toHaveBeenLastCalledWith", () => deepEqual(last, expected));
+      const match = calls.length > 0 && compute("toHaveBeenLastCalledWith", () => sameArguments(last!, expected));
       compare(
         match,
         () =>
@@ -476,7 +646,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       assert(Number.isInteger(n) && n >= 1, "Expected the call index to be a positive integer");
       const calls = (actual as Mock).mock.calls;
       const call = calls[n - 1];
-      const match = call !== undefined && compute("toHaveBeenNthCalledWith", () => deepEqual(call, expected));
+      const match = call !== undefined && compute("toHaveBeenNthCalledWith", () => sameArguments(call, expected));
       compare(
         match,
         () =>

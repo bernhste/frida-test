@@ -52,6 +52,14 @@ describe("formatErrorDiff", () => {
     ]);
   });
 
+  it("doesn't call values equal that a deep comparison found different", () => {
+    const text = "[\n  1,\n  … 50 more,\n]";
+    expect(strip(formatErrorDiff({ message: "m", matcher: "toBe", expected: text, actual: text }))[0]).toMatch(/not the same object/);
+    expect(strip(formatErrorDiff({ message: "m", matcher: "toEqual", expected: text, actual: text }))).toEqual([
+      "Received: [ … (the difference is in a part that is not printed, e.g. after the first 100 items)",
+    ]);
+  });
+
   it("prints both values in full instead of diffing very long ones", () => {
     const long = Array.from({ length: 2001 }, (_, i) => String(i)).join("\n");
     const lines = strip(formatErrorDiff({ message: "m", expected: long, actual: "x" }));

@@ -57,6 +57,37 @@ describe("fridaTest.fn", () => {
     expect(mock()).toBeUndefined();
   });
 
+  it("should construct a class that is its implementation", () => {
+    class Point {
+      constructor(readonly x: number) {}
+      double(): number {
+        return this.x * 2;
+      }
+    }
+    const mock = fridaTest.fn(Point as unknown as AnyFn);
+    const point = new (mock as unknown as typeof Point)(2);
+    expect(point).toBeInstanceOf(Point);
+    expect(point.double()).toBe(4);
+    expect(mock.mock.instances[0]).toBe(point);
+    expect(mock).toHaveBeenCalledWith(2);
+  });
+
+  it("should pass the new object to a function that is its implementation", () => {
+    const mock = fridaTest.fn(function (this: { x: number }, x: number) {
+      this.x = x;
+    });
+    const instance = new (mock as unknown as new (x: number) => { x: number })(5);
+    expect(instance.x).toBe(5);
+    expect(mock.mock.instances[0]).toBe(instance);
+  });
+
+  it("should keep the results of recursive calls in the order of the calls", () => {
+    const mock: Mock = fridaTest.fn((n: number): unknown => (n === 0 ? 0 : [n, mock(n - 1)][0]));
+    mock(2);
+    expect(mock.mock.calls).toEqual([[2], [1], [0]]);
+    expect(mock.mock.results.map(({ value }) => value)).toEqual([2, 1, 0]);
+  });
+
   it("should name the mock with mockName/getMockName", () => {
     const mock = fridaTest.fn().mockName("myMock");
     expect(mock.getMockName()).toBe("myMock");

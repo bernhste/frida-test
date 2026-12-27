@@ -95,6 +95,48 @@ describe("RunTracker", () => {
     expect(summary).toMatchObject({ total: 1, failed: 1, incomplete: 0 });
   });
 
+  it("fails a run that was aborted after its last test, or between the last test and the end of its suite", () => {
+    const passed = { name: "t", status: "passed" as const, durationMs: 1 };
+    const messages: AgentMessage[] = [
+      { type: "run-started", suites: [{ name: "a", tests: 1 }] },
+      { type: "test-suite-started", name: "a" },
+      { type: "test-finished", suite: "a", path: ["a", "t"], result: passed },
+      {
+        type: "test-suite-finished",
+        name: "a",
+        result: { name: "a", status: "passed", testResult: { name: "a", status: "passed", durationMs: 1, children: [passed] } },
+      },
+    ];
+    for (const received of [messages, messages.slice(0, 3)]) {
+      const { summary, synthesizedSuites } = track(...received).abort(crash);
+      expect(summary).toMatchObject({ total: 2, passed: 1, failed: 1, incomplete: 0, aborted: crash });
+      expect(synthesizedSuites.at(-1)).toEqual({
+        name: "(run did not finish)",
+        status: "failed",
+        testResult: { name: "(run did not finish)", status: "failed", durationMs: 0, failureReason: "crashed", error: { message: crash.message } },
+      });
+    }
+  });
+
+  it("tells suites with the same name apart", () => {
+    const suites = [1, 2, 4].map((tests) => ({ name: "same", tests }));
+    const finished: AgentMessage = {
+      type: "test-suite-finished",
+      name: "same",
+      result: { name: "same", status: "passed", testResult: { name: "same", status: "passed", durationMs: 1 } },
+    };
+    const messages: AgentMessage[] = [{ type: "run-started", suites }, { type: "test-suite-started", name: "same" }, finished];
+    expect(track(...messages).abort(crash).summary).toMatchObject({ total: 7, passed: 1, failed: 6, incomplete: 6 });
+
+    const inSecond = track(
+      ...messages,
+      { type: "test-suite-started", name: "same" },
+      { type: "test-finished", suite: "same", path: ["same", "t"], result: { name: "t", status: "passed", durationMs: 1 } },
+    ).abort(crash);
+    expect(inSecond.summary).toMatchObject({ total: 7, passed: 2, failed: 5, incomplete: 5 });
+    expect(inSecond.synthesizedSuites).toHaveLength(2);
+  });
+
   it("keeps finished suites as the agent reported them", () => {
     const result = {
       name: "a",

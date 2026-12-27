@@ -4,7 +4,7 @@ Full page: [Reports](https://github.com/bernhste/frida-test/blob/main/docs/repor
 
 ## Exit Code
 
-`0`: every test passed (also with 0 tests). `1`: a test failed, or the run itself failed (bad arguments, the target could not be attached, the `-t` timeout was hit).
+`0`: every test passed or was skipped (also with 0 tests). `1`: a test failed, or the run itself failed (bad arguments, the target could not be attached, the `-t` timeout was hit).
 
 ## Reporters
 
@@ -20,13 +20,16 @@ A failure of the `failures` reporter:
 
 ```text
 ❌ Network › SSL › pins the certificate (3ms)
-  Error: Expected "a" to be "b"
+  Error: Expected a to be b
   - Expected
   + Received
 
-  - b
-  + a
-      at <anonymous> (tests/network.test.ts:10:57)
+  - "b"
+  + "a"
+      at AssertionError (matchers.ts:48:5)
+      at compare (matchers.ts:267:53)
+      at toBe (matchers.ts:281:7)
+      at <anonymous> (tests/network.test.ts:9:19)
   Output:
     hooking SSL_read
     [warning] no pin for example.org
@@ -54,7 +57,7 @@ Summary
 - `children`: the nested suites and tests
 
 ```sh
-jq '[.. | objects | select(.status == "failed" and (.children | not)) | {name, failureReason, error: .error.message}]' report.json
+jq '[.. | objects | select(.status == "failed" and .error) | {name, failureReason, error: .error.message}]' report.json
 ```
 
 ## Aborted Runs

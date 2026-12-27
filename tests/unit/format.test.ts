@@ -37,6 +37,11 @@ describe("formatValue with values that fight back", () => {
     expect(formatValue(hostile)).toBe("Object <cannot be formatted: trap>");
   });
 
+  it("shows the symbol keys that a comparison looks at", () => {
+    expect(formatValue({ a: 1, [Symbol("key")]: 2 })).toBe("{\n  a: 1,\n  [Symbol(key)]: 2,\n}");
+    expect(formatValue({ [Symbol("key")]: undefined }, { omitUndefinedProperties: true })).toBe("{}");
+  });
+
   it("marks only the value that cannot be formatted and formats the rest", () => {
     const duplicateKeys = new Proxy(new (class Url {})(), {
       ownKeys: () => ["a", "a"],

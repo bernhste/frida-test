@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { Device } from "frida";
 import type { RunSummary, TestResult, TestSuiteResult } from "../../src/host/protocol.js";
+import type { StartGuard } from "../../src/host/start-limit.js";
 import { TestRunner, type TestRunnerOptions } from "../../src/host/runner.js";
 
 type Handler = (...args: any[]) => void;
@@ -40,12 +41,12 @@ function setup(opts: { wasSpawned?: boolean; options?: TestRunnerOptions } = {})
   };
   const session = {
     detached,
-    createScript: jest.fn(async (_src: string, _options?: unknown) => script),
+    createScript: jest.fn(async (_src: string, _options?: unknown, _cancellable?: unknown) => script),
     detach: jest.fn(async () => {}),
   };
   const device = {
-    attach: jest.fn(async (_pid: number, _options?: unknown) => session),
-    resume: jest.fn(async (_pid: number) => {}),
+    attach: jest.fn(async (_pid: number, _options?: unknown, _cancellable?: unknown) => session),
+    resume: jest.fn(async (_pid: number, _cancellable?: unknown) => {}),
     kill: jest.fn(async (_pid: number) => {}),
   };
   const runner = new TestRunner(device as unknown as Device, { pid: 42, wasSpawned: opts.wasSpawned ?? false }, "BUNDLE", true, opts.options);
@@ -85,8 +86,8 @@ describe("TestRunner", () => {
   it("attaches, loads the bundle and does not resume an attached target", async () => {
     const { runner, device, session, script } = setup();
     await runner.initialize();
-    expect(device.attach).toHaveBeenCalledWith(42);
-    expect(session.createScript).toHaveBeenCalledWith("BUNDLE");
+    expect(device.attach).toHaveBeenCalledWith(42, undefined, undefined);
+    expect(session.createScript).toHaveBeenCalledWith("BUNDLE", undefined, undefined);
     expect(script.load).toHaveBeenCalled();
     expect(device.resume).not.toHaveBeenCalled();
   });
@@ -94,13 +95,13 @@ describe("TestRunner", () => {
   it("attaches with the given session options", async () => {
     const { runner, device } = setup({ options: { session: { exitMonitor: false, realm: "emulated" as never } } });
     await runner.initialize();
-    expect(device.attach).toHaveBeenCalledWith(42, { exitMonitor: false, realm: "emulated" });
+    expect(device.attach).toHaveBeenCalledWith(42, { exitMonitor: false, realm: "emulated" }, undefined);
   });
 
   it("resumes a spawned target after loading the script", async () => {
     const { runner, device } = setup({ wasSpawned: true });
     await runner.initialize();
-    expect(device.resume).toHaveBeenCalledWith(42);
+    expect(device.resume).toHaveBeenCalledWith(42, undefined);
   });
 
   it("rejects double initialization", async () => {
@@ -237,6 +238,146 @@ describe("TestRunner", () => {
     await expect(setup().runner.dispose()).resolves.toBeUndefined();
   });
 
+  describe("a start that fails", () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    const never = () => new Promise<void>(() => {});
+    const givesUpOnLoading = (): StartGuard => ({
+      run: async (step, start) => {
+        const call = start();
+        if (!step.startsWith("Loading")) return await call;
+        call.catch(() => {});
+        throw new Error("took too long");
+      },
+    });
+
+    it("says why the target went away while a file loads, although Frida never settles the call", async () => {
+      const { runner, script, detached, destroyed } = setup({ wasSpawned: true });
+      script.load.mockImplementationOnce(() => {
+        setImmediate(() => {
+          destroyed.emit();
+          detached.emit("process-terminated", { summary: "SIGSEGV at 0x0", report: "full report" });
+        });
+        return never();
+      });
+      await expect(runner.initialize()).rejects.toThrow(
+        "Script was destroyed unexpectedly: the target detached (process-terminated): SIGSEGV at 0x0",
+      );
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("full report"));
+      expect(runner.isTargetLost).toBe(true);
+    });
+
+    it("ends the start at once when the session is lost", async () => {
+      jest.useFakeTimers();
+      const { runner, script, detached } = setup();
+      script.load.mockImplementationOnce(() => {
+        void Promise.resolve().then(() => detached.emit("connection-terminated", null));
+        return never();
+      });
+      await expect(runner.initialize()).rejects.toThrow("the target detached (connection-terminated)");
+    });
+
+    it("waits for the reason when the call fails before the target detaches", async () => {
+      const { runner, script, detached } = setup();
+      script.load.mockImplementationOnce(async () => {
+        setTimeout(() => detached.emit("process-terminated", null), 20);
+        throw new Error("The connection is closed");
+      });
+      await expect(runner.initialize()).rejects.toThrow("the target detached (process-terminated)");
+    });
+
+    it("gives up when the script is destroyed and nothing else is reported", async () => {
+      jest.useFakeTimers();
+      const { runner, script, destroyed } = setup();
+      script.load.mockImplementationOnce(() => {
+        destroyed.emit();
+        return never();
+      });
+      const failure = expect(runner.initialize()).rejects.toThrow("Script was destroyed unexpectedly");
+      await jest.advanceTimersByTimeAsync(1000);
+      await failure;
+    });
+
+    it("says why the target went away between the start and the run", async () => {
+      const { runner, destroyed, detached } = setup();
+      await runner.initialize();
+      destroyed.emit();
+      detached.emit("process-terminated", { summary: "SIGSEGV at 0x0" });
+      await expect(runner.runTests()).rejects.toThrow("the target detached (process-terminated): SIGSEGV at 0x0");
+    });
+
+    it.each([true, false])("leaves a target whose agent is blocked while loading (spawned: %s)", async (wasSpawned) => {
+      jest.useFakeTimers();
+      const { runner, device, session, script } = setup({ wasSpawned });
+      script.load.mockImplementationOnce(never);
+      script.unload.mockImplementationOnce(never);
+      session.detach.mockImplementationOnce(never);
+      const failure = expect(runner.initialize("BUNDLE", givesUpOnLoading())).rejects.toThrow("took too long");
+      await jest.advanceTimersByTimeAsync(10_000);
+      await failure;
+      expect(device.kill).toHaveBeenCalledTimes(wasSpawned ? 1 : 0);
+      expect(runner.isTargetLost).toBe(true);
+    });
+  });
+
+  describe("dispose", () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    const never = () => new Promise<void>(() => {});
+
+    it("resumes a spawned target that is still paused, once its agent is gone", async () => {
+      const { runner, device, script, message } = setup({ wasSpawned: true });
+      script.load.mockImplementationOnce(async () => message.emit(loadErrorMessage, null));
+      await expect(runner.initialize()).rejects.toThrow(loadErrorStack);
+      expect(device.resume).not.toHaveBeenCalled();
+      await runner.dispose();
+      expect(device.resume).toHaveBeenCalledTimes(1);
+      expect(device.kill).not.toHaveBeenCalled();
+    });
+
+    it("kills a spawned target instead of resuming it with `kill`", async () => {
+      const { runner, device } = setup({ wasSpawned: true, options: { pause: true } });
+      await runner.initialize();
+      await runner.dispose({ kill: true });
+      expect(device.kill).toHaveBeenCalledWith(42);
+      expect(device.resume).not.toHaveBeenCalled();
+    });
+
+    it("never kills or resumes an attached target", async () => {
+      const { runner, device } = setup();
+      await runner.initialize();
+      await runner.dispose({ kill: true });
+      expect(device.kill).not.toHaveBeenCalled();
+      expect(device.resume).not.toHaveBeenCalled();
+    });
+
+    it("kills a spawned target whose agent can't be unloaded", async () => {
+      jest.useFakeTimers();
+      const { runner, device, session, script } = setup({ wasSpawned: true });
+      await runner.initialize();
+      script.unload.mockImplementationOnce(never);
+      const disposed = runner.dispose();
+      await jest.advanceTimersByTimeAsync(5000);
+      await disposed;
+      expect(device.kill).toHaveBeenCalledTimes(1);
+      expect(session.detach).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives an agent that finished its run more time to unload", async () => {
+      jest.useFakeTimers();
+      const { runner, device, script } = setup({ wasSpawned: true });
+      await runner.initialize();
+      await runner.runTests();
+      script.unload.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 20_000)));
+      const disposed = runner.dispose();
+      await jest.advanceTimersByTimeAsync(20_000);
+      await disposed;
+      expect(device.kill).not.toHaveBeenCalled();
+    });
+  });
+
   describe("an agent that throws while loading", () => {
     it("initialize() rejects with the agent's error when it arrives during load, and cleans up", async () => {
       const { runner, device, session, script, message } = setup({ wasSpawned: true });
@@ -298,7 +439,7 @@ describe("TestRunner", () => {
 
       await runner.initialize("FIXED");
 
-      expect(session.createScript).toHaveBeenLastCalledWith("FIXED");
+      expect(session.createScript).toHaveBeenLastCalledWith("FIXED", undefined, undefined);
       expect(device.resume).toHaveBeenCalledTimes(1);
       expect(runner.isInitialized).toBe(true);
       await expect(runner.runTests()).resolves.toEqual(summary);
@@ -338,7 +479,7 @@ describe("TestRunner", () => {
 
       await runner.reload("FIXED");
 
-      expect(session.createScript).toHaveBeenLastCalledWith("FIXED");
+      expect(session.createScript).toHaveBeenLastCalledWith("FIXED", undefined, undefined);
       await expect(runner.runTests()).resolves.toEqual(summary);
     });
   });
@@ -368,6 +509,32 @@ describe("TestRunner", () => {
       await expect(runner.runTests()).rejects.toThrow(/destroyed unexpectedly/);
     });
 
+    it("rejects with the reason when the target went away since the last run, and marks it as lost", async () => {
+      const { runner, session, destroyed, detached } = setup();
+      await runner.initialize();
+      await runner.runTests();
+      destroyed.emit();
+      detached.emit("process-terminated", null);
+      expect(runner.isTargetLost).toBe(true);
+      await expect(runner.reload("BUNDLE2")).rejects.toThrow("the target detached (process-terminated)");
+      expect(session.createScript).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives up on an agent that can't be unloaded", async () => {
+      jest.useFakeTimers();
+      try {
+        const { runner, script } = setup();
+        await runner.initialize();
+        script.unload.mockImplementationOnce(() => new Promise<void>(() => {}));
+        const failure = expect(runner.reload("BUNDLE2")).rejects.toThrow(/JavaScript thread is blocked/);
+        await jest.advanceTimersByTimeAsync(5000);
+        await failure;
+        expect(runner.isTargetLost).toBe(true);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it("requires initialize() first", async () => {
       await expect(setup().runner.reload("BUNDLE2")).rejects.toThrow(/not initialized/);
     });
@@ -381,7 +548,7 @@ describe("TestRunner", () => {
       await runner.reload("BUNDLE2");
 
       expect(script.unload).toHaveBeenCalledTimes(1);
-      expect(session.createScript).toHaveBeenNthCalledWith(2, "BUNDLE2");
+      expect(session.createScript).toHaveBeenNthCalledWith(2, "BUNDLE2", undefined, undefined);
       expect(script.load).toHaveBeenCalledTimes(2);
       expect(device.attach).not.toHaveBeenCalled();
       expect(device.resume).not.toHaveBeenCalled();
@@ -415,7 +582,7 @@ describe("TestRunner", () => {
 
       await expect(runner.reload("BUNDLE2")).resolves.toBeUndefined();
       expect(console.error).toHaveBeenCalled();
-      expect(session.createScript).toHaveBeenNthCalledWith(2, "BUNDLE2");
+      expect(session.createScript).toHaveBeenNthCalledWith(2, "BUNDLE2", undefined, undefined);
     });
   });
 
@@ -423,7 +590,7 @@ describe("TestRunner", () => {
     it("loads the agent into the requested runtime", async () => {
       const { runner, session } = setup({ options: { runtime: "v8" } });
       await runner.initialize();
-      expect(session.createScript).toHaveBeenCalledWith("BUNDLE", { runtime: "v8" });
+      expect(session.createScript).toHaveBeenCalledWith("BUNDLE", { runtime: "v8" }, undefined);
     });
 
     it("keeps a spawned target paused with `pause`, and resumes it after the run if no test did", async () => {
@@ -527,7 +694,6 @@ describe("TestRunner", () => {
       expect(session.detach).toHaveBeenCalled();
       expect(runner.isInitialized).toBe(false);
       expect(runner.isTargetLost).toBe(true);
-      expect(runner.hasAbandonedSession).toBe(false);
       expect(runner.suiteResults.map((suite) => suite.name)).toEqual(["a", "b", "c"]);
     });
 
@@ -543,7 +709,7 @@ describe("TestRunner", () => {
       expect(device.kill).toHaveBeenCalledWith(42);
     });
 
-    it("gives up on detaching from an attached target whose agent thread is blocked, and flags the session", async () => {
+    it("gives up on detaching from an attached target whose agent thread is blocked", async () => {
       jest.useFakeTimers();
       const { runner, script, session, device, send } = setup({ options: { watchdogGraceMs: 10 } });
       await runner.initialize();
@@ -554,7 +720,7 @@ describe("TestRunner", () => {
       await jest.advanceTimersByTimeAsync(20 + 5000);
       await expect(run).resolves.toMatchObject({ aborted: { reason: "timeout" } });
       expect(device.kill).not.toHaveBeenCalled();
-      expect(runner.hasAbandonedSession).toBe(true);
+      expect(runner.isTargetLost).toBe(true);
     });
 
     it("re-arms the watchdog for each step, so a slow run of quick steps is not aborted", async () => {

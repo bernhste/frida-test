@@ -53,6 +53,7 @@ jobs:
     # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: avrea-ubuntu-24.04-1-vcpu
+    timeout-minutes: 10
     outputs:
       key: ${{ steps.key.outputs.key }}
       cache-hit: ${{ steps.lookup.outputs.cache-hit }}

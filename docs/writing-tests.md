@@ -20,6 +20,29 @@ describe("Classloader", () => {
 
 Tests can be nested to any depth and can be synchronous or asynchronous.
 
+- **Call `describe()` and `it()` while the file loads**, not in a callback such as a timer or `Java.perform()`. Tests that are registered after the run has started don't run, and the run doesn't report them.
+- **`await` or `return` every promise in a test.** Frida doesn't report a rejected promise that nobody handles, so an assertion that fails in it is lost and the test passes.
+
+## Java Code on Android
+
+`Java` comes from the package `frida-java-bridge` (and `ObjC` from `frida-objc-bridge`): install it in your project and import it in the test file.
+
+A freshly spawned app isn't ready when the first test starts. Until it is, `Java.perform()` only queues its callback and returns, so a test can pass before the assertions in the callback ran. An error thrown in the callback doesn't reach the test either: `frida-java-bridge` rethrows it later.
+
+Wait for the app once in a `beforeAll()`. After that, use `Java.use()` directly in the tests, without `Java.perform()`:
+
+```typescript
+import Java from "frida-java-bridge";
+
+describe("Activity", () => {
+  beforeAll(() => new Promise<void>((resolve) => Java.perform(() => resolve())));
+
+  it("knows its class name", () => {
+    expect(Java.use("android.app.Activity").$className).toBe("android.app.Activity");
+  });
+});
+```
+
 ## Setup and Teardown
 
 Use `beforeEach()` / `afterEach()` and `beforeAll()` / `afterAll()` to run code before or after tests. They can be declared at the top level of a file or inside a `describe()` block:
@@ -59,6 +82,8 @@ describe("ClassLoader", () => {
 
 - `describe.skip()` / `it.skip()` (alias: `test.skip()`): registers the suite/test but never runs it. It's reported with a `skipped` status instead of `passed`/`failed`.
 - `describe.only()` / `it.only()` (alias: `test.only()`): runs only the marked suites/tests (and anything nested inside them); every other suite/test is reported as `skipped`.
+- `.skip` wins over an `.only` inside it. An `.only` that leaves no test to run, because its tests are skipped, doesn't skip the other tests.
+- A `describe()` that throws while it registers its tests fails the run, also when `-g` or an `.only` elsewhere skips it, as nobody can tell which tests it would have had.
 
 ```typescript
 describe("ClassLoader", () => {
@@ -97,8 +122,12 @@ On a slow machine, e.g. in CI, multiply these timeouts instead of changing the t
 
 That timeout is enforced inside the target, so it can only fire while the agent's JavaScript thread is free. A test that blocks the thread (a synchronous endless loop, a native call that never returns) is caught by the host instead: if the agent sends nothing for 5 seconds past a step's timeout, `frida-test` reports that test (or hook) as failed with `failureReason: "timeout"`, reports every test after it as not run (`failureReason: "incomplete"`), and ends the run. Because a blocked thread also blocks any agent loaded later, the target is of no further use: a spawned target is killed, and `frida-test` detaches from an attached one. The environment variable `FRIDA_TEST_WATCHDOG_GRACE_MS` changes the 5 seconds: lower it only for tests whose steps answer fast, as a target that is merely slow is then reported as blocked.
 
+Code at the top level of a test file isn't a test and has no timeout of its own, only the limit for the start (see [`-t`](./cli.md#options)). Android also kills a spawned app whose start takes longer than about 10 seconds. Do slow work in `beforeAll()`.
+
 ## Crashes
 
 If the target dies or detaches while a test runs, `frida-test` reports that test (or hook) as failed with `failureReason: "crashed"` and the reason (and Frida's crash summary, when there is one), reports every test after it as not run, and ends the run with the summary of what did run. Before each test and hook, the agent waits for the host to acknowledge that it is starting, so the blame lands on the step that was actually running even when messages still in flight are lost with the process.
+
+An Objective-C exception (`NSException`) that nobody catches also ends the app, so `toThrow()` can't test for it.
 
 To keep one crashing or blocking file from taking the others with it, run with [`--isolate`](./cli.md#isolating-test-files).

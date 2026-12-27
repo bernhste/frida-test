@@ -39,7 +39,11 @@ export function formatErrorDiff(error: TestError): string[] {
   const expected = escapeControlChars(error.expected);
   const actual = escapeControlChars(error.actual);
   if (expected === actual) {
-    return [chalk.dim(`Received: ${firstLine(actual)} (equal in structure, but not the same object)`)];
+    const reason =
+      error.matcher === undefined || error.matcher === "toBe"
+        ? "equal in structure, but not the same object"
+        : "the difference is in a part that is not printed, e.g. after the first 100 items";
+    return [chalk.dim(`Received: ${firstLine(actual)} (${reason})`)];
   }
   const header = [chalk.green("- Expected"), chalk.red("+ Received"), ""];
   if (expected.split("\n").length > MAX_DIFF_LINES || actual.split("\n").length > MAX_DIFF_LINES) {

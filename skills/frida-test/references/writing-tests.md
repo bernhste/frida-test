@@ -15,11 +15,29 @@ The full name of a test is the names of its `describe()` blocks and its own, joi
 
 When a `describe()` or its `beforeAll` throws, all its tests fail with it.
 
+## Java Code on Android
+
+A spawned app isn't ready when the first test starts. Until then `Java.perform()` only queues its callback and returns, and an error thrown in it never reaches the test. Wait once in `beforeAll`, and use `Java.use()` directly in the tests:
+
+```typescript
+import Java from "frida-java-bridge";
+
+describe("Activity", () => {
+  beforeAll(() => new Promise<void>((resolve) => Java.perform(() => resolve())));
+
+  it("knows its class name", () => {
+    expect(Java.use("android.app.Activity").$className).toBe("android.app.Activity");
+  });
+});
+```
+
+Never put `describe()` or `it()` into `Java.perform()`: such tests are registered too late and never run.
+
 ## Matchers
 
 | Kind       | Matchers                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Equality   | `toBe` (`===`), `toEqual` (deep, ignores `undefined` properties), `toMatchObject` (deep subset)                                             |
+| Equality   | `toBe` (`Object.is`), `toEqual` (deep, ignores `undefined` properties), `toMatchObject` (deep subset)                                       |
 | Truthiness | `toBeTruthy`, `toBeFalsy`, `toBeNull`, `toBeDefined`, `toBeUndefined`, `toBeNaN`                                                            |
 | Numbers    | `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toBeLessThanOrEqual`, `toBeCloseTo(value, numDigits?)`                        |
 | Shape      | `toBeInstanceOf`, `toHaveLength`, `toHaveProperty(keyPath, value?)`, `toMatch(substring \| RegExp)`                                         |
@@ -31,14 +49,14 @@ Modifiers: `.not`, and `.resolves` / `.rejects` for a `Promise`, which must be a
 
 ## Frida Values
 
-The deep matchers (`toEqual`, `toMatchObject`, `toContainEqual`, `toHaveProperty` with a value, `toHaveBeenCalledWith` and its family) compare `NativePointer` by address and `Int64`/`UInt64` by value:
+The deep matchers (`toEqual`, `toMatchObject`, `toContainEqual`, `toHaveProperty` with a value, `toHaveBeenCalledWith` and its family) compare `NativePointer` by address and `Int64`/`UInt64` (also a Java `long` and an `NSUInteger`) by value:
 
 ```typescript
 expect(ptr("0x1000")).toEqual(ptr(4096));
 expect(calls).toHaveBeenCalledWith(module.base);
 ```
 
-`toBe` compares with `===`, so two `NativePointer` objects with the same address are not `toBe` each other. Wrappers of Java and ObjC objects are equal when they refer to the same object in the VM. The details are in [Matchers](https://github.com/bernhste/frida-test/blob/main/docs/matchers.md).
+`toBe` compares by identity, so two `NativePointer` objects with the same address are not `toBe` each other. Wrappers of Java and ObjC objects are equal when they refer to the same object in the VM. The details are in [Matchers](https://github.com/bernhste/frida-test/blob/main/docs/matchers.md).
 
 ## Mocks and Spies
 
@@ -50,11 +68,11 @@ mock.mock.calls; // [[1, 2]]
 mock.mock.results; // [{ type: "return", value: 3 }]
 
 const spy = fridaTest.spyOn(console, "log").mockImplementation(() => undefined);
-spy.mockRestore();
+spy.mockRestore(); // in afterEach(), so that it also happens when the test fails
 ```
 
-- `fridaTest.fn(impl?)`: a mock function. Useful as the recorder in an `Interceptor` callback.
-- `fridaTest.spyOn(object, methodName)`: replaces the method, calls through to the original by default.
+- `fridaTest.fn(impl?)`: a mock function. As the recorder in an `Interceptor` callback, give it the values (`(args) => calls(args[0].readUtf8String())`): `args` and `retval` are only valid during the callback.
+- `fridaTest.spyOn(object, methodName)`: replaces the method, calls through to the original by default. Not for methods of Java and Objective-C objects: set their `.implementation`, with a mock as the recorder.
 - Set the behaviour with `mockReturnValue`, `mockReturnValueOnce`, `mockResolvedValue`, `mockRejectedValue`, `mockImplementation`, `mockImplementationOnce`.
 - `mockClear()` resets calls and results, `mockReset()` also drops the implementation, `mockRestore()` also restores the original method of a spy.
 

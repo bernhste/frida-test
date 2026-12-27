@@ -23,14 +23,19 @@ const TEXT_FILE = /\.(ts|mts|js|mjs|json|jsonc|md|ya?ml|sh|py)$|(^|\/)(Makefile|
 const IMPORT_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']/g;
 const AGENT_RUNTIME_PACKAGES = ["frida-test/protocol.js"];
 
+// --no-install: without node_modules, npx would download another version of the tool and check with that.
 const CHECKS = {
-  build: { about: "compile src/host/ (tsc -b)", command: ["npx", "tsc", "-b"] },
+  build: { about: "compile src/host/ (tsc -b)", command: ["npx", "--no-install", "tsc", "-b"] },
   "typecheck-tests": {
     about: "type check tests/unit/, which @swc/jest runs unchecked",
     after: "build",
-    command: ["npx", "tsc", "-p", "tests/unit/tsconfig.json"],
+    command: ["npx", "--no-install", "tsc", "-p", "tests/unit/tsconfig.json"],
   },
-  prettier: { about: "formatting of all files (npm run format fixes it)", command: ["npx", "prettier", "--check", "."] },
+  "typecheck-agent": {
+    about: "type check src/agent-runtime/, which the bundler compiles unchecked",
+    command: ["npx", "--no-install", "tsc", "-p", "tsconfig.agent-runtime.json"],
+  },
+  prettier: { about: "formatting of all files (npm run format fixes it)", command: ["npx", "--no-install", "prettier", "--check", "."] },
   conventions: { about: "rules of AGENTS.md that no other tool checks: runtime boundaries and em dashes", run: checkConventions },
   "compile-suites": {
     about: "compile src/agent-runtime/ and tests/integration/suites/ with frida-compile",

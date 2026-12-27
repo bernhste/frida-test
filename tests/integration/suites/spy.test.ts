@@ -1,4 +1,10 @@
 /// <reference types="../../../src/agent-runtime/globals.d.ts" />
+import JavaBridge from "frida-java-bridge";
+
+const Java = JavaBridge as any;
+
+const describeJava = Java.available ? describe : describe.skip;
+
 describe("fridaTest.spyOn", () => {
   it("should call through to the original implementation by default", () => {
     const target = { double: (n: number) => n * 2 };
@@ -85,6 +91,51 @@ describe("fridaTest.spyOn", () => {
     spy.mockRestore();
     expect(Object.prototype.hasOwnProperty.call(instance, "greet")).toBeFalsy();
     expect(instance.greet()).toBe("base");
+  });
+
+  it("should give the original back to an accessor with a setter", () => {
+    const original = () => 1;
+    let stored = original;
+    const target = {
+      get m() {
+        return stored;
+      },
+      set m(value) {
+        stored = value;
+      },
+    };
+    const spy = fridaTest.spyOn(target, "m").mockReturnValue(2);
+    expect(target.m()).toBe(2);
+    spy.mockRestore();
+    expect(target.m).toBe(original);
+  });
+
+  it("should restore several spies on one method in any order", () => {
+    const original = () => 1;
+    const target = { m: original };
+    for (const reversed of [false, true]) {
+      const spies = [fridaTest.spyOn(target, "m"), fridaTest.spyOn(target, "m")];
+      if (reversed) spies.reverse();
+      for (const spy of spies) spy.mockRestore();
+      expect(target.m).toBe(original);
+    }
+  });
+
+  describeJava("on a Java class", () => {
+    beforeAll(() => new Promise<void>((resolve) => Java.perform(() => resolve())));
+
+    it("should refuse a Java method, which it can't replace", () => {
+      expect(() => fridaTest.spyOn(Java.use("java.util.UUID"), "fromString")).toThrow("Cannot spy on fromString");
+      expect(Java.use("java.util.UUID").fromString("00000000-0000-0000-0000-000000000001").toString()).toBe("00000000-0000-0000-0000-000000000001");
+    });
+
+    it("should give $new back", () => {
+      const JString = Java.use("java.lang.String");
+      const spy = fridaTest.spyOn(JString, "$new").mockReturnValue("replaced");
+      expect(JString.$new("text")).toBe("replaced");
+      spy.mockRestore();
+      expect(JString.$new("text").toString()).toBe("text");
+    });
   });
 
   describe("toHaveBeenCalled", () => {

@@ -2,7 +2,7 @@
 
 [← Back to README](../README.md)
 
-`frida-test` takes one or more paths, each a directory or a `*.test.ts` file, collects every `*.test.ts` file below the directories, compiles them together with the framework agent, and runs the resulting agent on the target.
+`frida-test` takes one or more paths, each a directory or a `*.test.ts` file, collects every `*.test.ts` file below the directories (except in `node_modules` and `.git`), compiles them together with the framework agent, and runs the resulting agent on the target.
 
 ```sh
 frida-test [options] <path...>
@@ -49,10 +49,10 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 | `--disable-exit-monitor`               | Disable the exit monitor. Messages a test sends right before the target exits can then get lost                                                                                                                                                       |
 | `--disable-thread-suspend-monitor`     | Disable the thread suspend monitor                                                                                                                                                                                                                    |
 | `--linker-notifier-offset <offset>`    | Add a linker notifier OFFSET, decimal or `0x` hex (may be specified multiple times)                                                                                                                                                                   |
-| `-o, --output <path>`                  | Path of the output file for the JSON report (default: disabled; see [JSON Report](./reports.md#json-report))                                                                                                                                          |
+| `-o, --output <path>`                  | Path of the output file for the JSON report (default: disabled; see [JSON Report](./reports.md#json-report)). A missing folder is created, and the report of an earlier run is removed when a run starts                                              |
 | `-g, --grep <regex>`                   | Run only the tests whose full name matches REGEX, case-insensitively; the others are reported as skipped (see [Filtering Tests by Name](./writing-tests.md#filtering-tests-by-name))                                                                  |
 | `--reporter <name>`                    | `pretty` (default), `failures` (only what failed and the summary) or `ndjson` (JSON records on stdout); `FRIDA_TEST_REPORTER` sets it too (see [Reporters](./reports.md#reporters))                                                                   |
-| `-t, --timeout <s>`                    | Abort the run after this many seconds (default: `600`, `0` disables, at most `2147483`)                                                                                                                                                               |
+| `-t, --timeout <s>`                    | Abort the run after this many seconds (default: `600`, `0` disables, at most `2147483`). The start, from the device to the loaded test files, has a limit of its own: the same, but at least 60 seconds                                               |
 | `--timeout-factor <number>`            | Multiply the timeouts of all tests and hooks by this number, greater than 0, e.g. `4` or `1.5` (default: `1`); `FRIDA_TEST_TIMEOUT_FACTOR` sets it too (see [Timeouts](./writing-tests.md#timeouts))                                                  |
 | `-d, --delay <s>`                      | Start running the test suites after this many seconds, e.g. `0.5` (default: `0`, at most `2147483`). A last resort: prefer a `beforeAll` that waits for what the tests need (a class, a module), or `--pause` when they must hook before the app runs |
 | `--runtime <qjs\|v8>`                  | Script runtime to run the tests in (default: Frida's default, QuickJS)                                                                                                                                                                                |
@@ -67,7 +67,7 @@ Like `frida`, `-D` and `-f` take one value: given twice, the last one counts. Re
 
 ## Watch Mode
 
-With `-w`/`--watch`, after the first run `frida-test` keeps the target process attached and watches `<path...>` for changes. On a change it re-collects the test suites (so added/removed files are picked up), rebundles, and reloads the bundle into the _same_ attached process - no re-spawn, no re-attach, no `-d` delay - before re-running and printing a fresh summary. Changes that arrive while a run is already in progress are coalesced into a single follow-up run rather than queued one-by-one. If a suite throws while the bundle loads (for example by touching `ObjC.classes` at the top level on Android), the error and its stack are printed and watching continues, including when this happens on the first run; the next save re-runs. Press Ctrl+C to stop.
+With `-w`/`--watch`, after the first run `frida-test` keeps the target process attached and watches `<path...>` for changes. On a change it re-collects the test suites (so added/removed files are picked up), rebundles, and reloads the bundle into the _same_ attached process - no re-spawn, no re-attach, no `-d` delay - before re-running and printing a fresh summary. Changes that arrive while a run is already in progress are coalesced into a single follow-up run rather than queued one-by-one. If a suite throws while the bundle loads (for example by touching `ObjC.classes` at the top level on Android), the error and its stack are printed and watching continues, including when this happens on the first run; the next save re-runs. Test files that don't compile are reported in the same way. Changes in `.frida-test-cache`, `node_modules` and `.git`, and of the report of `-o`, don't count. Press Ctrl+C to stop.
 
 If a run [crashes](./writing-tests.md#crashes) the target or [blocks the agent's thread](./writing-tests.md#timeouts), the target can't run another agent, so watch mode stops with an error; restart `frida-test` to continue. `--watch` can't be combined with `--isolate`.
 
@@ -85,12 +85,16 @@ Every run (and, in watch mode, every re-run) compiles the test files afresh with
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                                                                             |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | Every test passed (also when there are 0 tests)                                                                                                                                                                                                                     |
-| `1`  | At least one test failed (including a test that timed out, crashed the target or never ran because the run was aborted), or the run itself failed (bad arguments, the target couldn't be attached, the script was destroyed unexpectedly, the `-t` timeout was hit) |
+| Code | Meaning                                                                                                                                                                                                                                                                                |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Every test passed or was skipped (also when there are 0 tests)                                                                                                                                                                                                                         |
+| `1`  | At least one test failed (including a test that timed out, crashed the target or never ran because the run was aborted), a run was aborted, or the run itself failed (bad arguments, the target couldn't be attached, the script was destroyed unexpectedly, the `-t` timeout was hit) |
 
 `frida-test` uses the same exit code for both a failing run and a failed run, so a CI job only needs to check whether the command exited non-zero.
+
+## Stopping a Run
+
+Ctrl+C or `SIGTERM` ends a run with exit code `130` or `143`, after `frida-test` has unloaded the agent and removed its temporary directory. The target is killed with `--kill-on-exit` or `--isolate`; otherwise it goes on, also if it was still paused. An interrupted run writes no JSON report. A second Ctrl+C ends `frida-test` at once, without cleaning up.
 
 ## `frida-test` Examples
 

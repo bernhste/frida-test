@@ -72,6 +72,11 @@ function createAsyncMatcher<T>(awaited: unknown, mode: "resolves" | "rejects", n
   return new Proxy({} as AsyncMatcher<T>, {
     get(_target, prop: string | symbol): unknown {
       if (prop === "not") return createAsyncMatcher(awaited, mode, !negated);
+      // Read by an await: the assertion ends without a matcher.
+      if (prop === "then") {
+        const missing = Promise.reject(new Error(`Expected a matcher after .${mode}, e.g. await expect(promise).${mode}.toEqual(value)`));
+        return missing.then.bind(missing);
+      }
       return (...args: unknown[]): Promise<void> => invoke(prop as SyncMethodName, args);
     },
   });

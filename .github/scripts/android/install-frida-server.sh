@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-FRIDA_VERSION=$(node -p "require('./node_modules/frida/package.json').version")
+# The tests run the installed package, whose frida can be newer than the one of package-lock.json.
+PACKAGE_BIN="$(dirname "${FRIDA_TEST_CLI:?must be the bin/frida-test.js of the installed package}")"
+FRIDA_VERSION=$(node -p "require('$PACKAGE_BIN/../node_modules/frida/package.json').version")
 echo "Frida version: $FRIDA_VERSION"
 
 CACHE_DIR="$HOME/.cache/frida-test/frida-server"
@@ -37,7 +39,7 @@ await device.enumerateProcesses();
 process.exit(0);
 '
 for _ in $(seq "$READY_TIMEOUT"); do
-  if node --input-type=module -e "$PROBE" 2>/dev/null; then
+  if (cd "$PACKAGE_BIN" && node --input-type=module -e "$PROBE") 2>/dev/null; then
     echo "frida-server answers"
     exit 0
   fi

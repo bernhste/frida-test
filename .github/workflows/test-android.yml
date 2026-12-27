@@ -81,11 +81,14 @@ jobs:
         run: |
           pkg=$(readlink -f frida-test/*.tgz)
           npm install -g --allow-scripts=frida "$pkg"
+          echo "FRIDA_TEST_CLI=$(npm root -g)/frida-test/bin/frida-test.js" >> "$GITHUB_ENV"
 
       # the frida-server of the installed frida's version; cached so most runs skip the GitHub releases download
       - name: Get frida version
         id: frida
-        run: echo "version=$(node -p "require('./node_modules/frida/package.json').version")" >> "$GITHUB_OUTPUT"
+        run: |
+          version="$(node -p "require('$(dirname "$FRIDA_TEST_CLI")/../node_modules/frida/package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Cache frida-server
         uses: actions/cache@v6.1.0

@@ -5,6 +5,14 @@ if [ "$#" -eq 0 ]; then
   echo "usage: run-tests.sh <qjs|v8>..." >&2
   exit 2
 fi
+# The package that will be published, installed by the workflow. `npx frida-test` would run the build of this repository.
+if [ ! -f "${FRIDA_TEST_CLI:-}" ]; then
+  echo "FRIDA_TEST_CLI must be the bin/frida-test.js of the installed package, not '${FRIDA_TEST_CLI:-}'" >&2
+  exit 2
+fi
+# In this repository, the import of frida-test/protocol.js in the agent runtime resolves to the repository's own dist/.
+npm run build || exit 1
+
 CLI_CHECKS=(load-error aborted-run reporting)
 # Exceed frida-test's 600s -t so hung teardown still terminates in time to dump logcat below.
 RUN_TIMEOUT=660
@@ -34,10 +42,10 @@ run_runtime() {
   local target=(-U -f com.android.settings --runtime "$runtime")
   local cli_log="test-output-cli-$runtime.log"
 
-  timeout --kill-after=30 "$RUN_TIMEOUT" npm run test:integration:suites:android -- --runtime "$runtime" -o "test-results-$runtime.json"
+  timeout --kill-after=30 "$RUN_TIMEOUT" node "$FRIDA_TEST_CLI" "${target[@]}" -o "test-results-$runtime.json" ./tests/integration/suites/
   local status=$?
 
-  # Invoke CLI checks directly; `npm run test:integration:cli:android -- --runtime` would only pass flags to the last `&&` command.
+  # The CLI checks start $FRIDA_TEST_CLI, too. Invoke them directly; `npm run test:integration:cli:android -- --runtime` would only pass flags to the last `&&` command.
   local cli_status=0
   for check in "${CLI_CHECKS[@]}"; do
     timeout --kill-after=30 "$RUN_TIMEOUT" node "./tests/integration/cli/$check.mjs" "${target[@]}" 2>&1 | tee -a "$cli_log"

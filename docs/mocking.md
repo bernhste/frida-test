@@ -5,7 +5,7 @@
 `frida-test` mocks and spies follow the same API shape as Jest's mock functions.
 
 - `fn(impl?)`: creates a standalone mock function, optionally backed by `impl`.
-- `spyOn(object, methodName)`: replaces `object[methodName]` with a mock that calls through to the original method by default, and can be restored later.
+- `spyOn(object, methodName)`: replaces `object[methodName]` with a mock that calls through to the original method by default, and can be restored later. Several spies on one method can be restored in any order.
 
 Both forms return the same `Mock` type:
 
@@ -31,13 +31,36 @@ mock.mockRestore(); // reset like mockReset(); for spyOn(), also restores the or
 
 ```typescript
 describe("Logger", () => {
+  let log: Mock;
+
+  beforeEach(() => {
+    log = fridaTest.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    log.mockRestore();
+  });
+
   it("should call the underlying console method", () => {
-    const spy = fridaTest.spyOn(console, "log").mockImplementation(() => undefined);
     logMessage("hello");
-    expect(spy).toHaveBeenCalledWith("hello");
-    spy.mockRestore();
+    expect(log).toHaveBeenCalledWith("hello");
   });
 });
+```
+
+Restore a spy in `afterEach()`: `mockRestore()` at the end of a test isn't reached when an assertion before it fails, and the spy then stays in place for the tests after it.
+
+In an `Interceptor` callback, record the values and not the arguments of the callback: `args`, `retval` and `this` are only valid until it returns. So write `onEnter: (args) => calls(args[0].readUtf8String())`, not `onEnter: calls`. The same is true for the Java objects that a replaced Java method receives: record `value.toString()` or a number.
+
+`spyOn()` can't replace a method of a Java or Objective-C object and fails with an error that says so. Set its implementation instead, with a mock as the recorder:
+
+```typescript
+const UUID = Java.use("java.util.UUID");
+const calls = fridaTest.fn();
+UUID.fromString.implementation = function (text: string) {
+  calls(text);
+  return this.fromString(text);
+};
 ```
 
 ## Resuming a Paused Target

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const cliPath = path.join(repoRoot, "bin", "frida-test.js");
+const cliPath = process.env.FRIDA_TEST_CLI ?? path.join(repoRoot, "bin", "frida-test.js");
 const fixture = path.join("tests", "integration", "cli", "fixtures", "reporting", "reporting.test.ts");
 const timeoutFactorDir = path.join("tests", "integration", "cli", "fixtures", "timeout-factor");
 const targetArgs = process.argv.slice(2);
@@ -19,30 +20,35 @@ async function runCli(args, env = {}) {
   const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
   const outPath = path.join(outDir, "report.json");
   try {
-    const child = spawn(process.execPath, [cliPath, ...targetArgs, "-o", outPath, ...args], {
-      cwd: repoRoot,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, FRIDA_TEST_REPORTER: "", FRIDA_TEST_TIMEOUT_FACTOR: "", FORCE_COLOR: "0", ...env },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-      cliOutput += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-      cliOutput += chunk;
-    });
-    const timer = setTimeout(() => child.kill("SIGKILL"), RUN_TIMEOUT_MS);
-    const code = await new Promise((resolve) => child.on("close", resolve));
-    clearTimeout(timer);
-    assert.notEqual(code, null, `frida-test did not exit within ${RUN_TIMEOUT_MS}ms`);
+    const { code, stdout, stderr } = await runCliTo(outPath, args, env);
     const report = JSON.parse(await readFile(outPath, "utf8"));
     return { code, stdout, stderr, report };
   } finally {
     await rm(outDir, { recursive: true, force: true });
   }
+}
+
+async function runCliTo(outPath, args, env = {}) {
+  const child = spawn(process.execPath, [cliPath, ...targetArgs, "-o", outPath, ...args], {
+    cwd: repoRoot,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, FRIDA_TEST_REPORTER: "", FRIDA_TEST_TIMEOUT_FACTOR: "", FORCE_COLOR: "0", ...env },
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+    cliOutput += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+    cliOutput += chunk;
+  });
+  const timer = setTimeout(() => child.kill("SIGKILL"), RUN_TIMEOUT_MS);
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  clearTimeout(timer);
+  assert.notEqual(code, null, `frida-test did not exit within ${RUN_TIMEOUT_MS}ms`);
+  return { code, stdout, stderr };
 }
 
 function findTest(report, name) {
@@ -203,6 +209,42 @@ const cases = [
         const { code, report } = await runCli([timeoutFactorDir, ...args], env);
         assert.equal(code, 0, `expected exit code 0 with ${JSON.stringify({ args, env })}`);
         assert.equal(findTest(report, "takes 200 ms").status, "passed");
+      }
+    },
+  ],
+  [
+    "-o creates the folder of the report, never leaves an earlier report behind, and rejects a folder before the run",
+    async () => {
+      const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
+      try {
+        const outPath = path.join(outDir, "new", "report.json");
+        await runCliTo(outPath, [timeoutFactorDir]);
+        assert.ok(existsSync(outPath));
+        const { code } = await runCliTo(outPath, [path.join("tests", "integration", "cli", "fixtures", "load-error")]);
+        assert.equal(code, 1);
+        assert.ok(!existsSync(outPath), "the report of the first run must not look like the one of the run that died");
+
+        const rejected = await runCliTo(path.dirname(outPath), [timeoutFactorDir]);
+        assert.equal(rejected.code, 1);
+        assert.match(rejected.stderr, /it is a folder/);
+        assert.doesNotMatch(rejected.stdout, /takes 200 ms/);
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
+      }
+    },
+  ],
+  [
+    "a folder without test files fails, also with --isolate",
+    async () => {
+      const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
+      try {
+        for (const args of [[], ["--isolate"]]) {
+          const { code, stderr } = await runCliTo(path.join(outDir, "report.json"), [outDir, ...args]);
+          assert.equal(code, 1);
+          assert.match(stderr, /No \*\.test\.ts file found/);
+        }
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
       }
     },
   ],

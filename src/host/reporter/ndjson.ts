@@ -1,5 +1,7 @@
+import { StringDecoder } from "node:string_decoder";
 import type { RunSummary } from "../protocol.js";
 import type { RunEvent } from "../runner.js";
+import { escapeControlCharsDeep } from "../sanitize.js";
 
 export type NdjsonRecord =
   | { type: "run-start" }
@@ -11,10 +13,12 @@ export type NdjsonRecord =
   | { type: "error"; message: string };
 
 export class NdjsonReporter {
+  private readonly decoders = new Map<string, StringDecoder>();
+
   constructor(private readonly write: (line: string) => void = (line) => process.stdout.write(line)) {}
 
   record(record: NdjsonRecord): void {
-    this.write(`${JSON.stringify(record)}\n`);
+    this.write(`${JSON.stringify(escapeControlCharsDeep(record))}\n`);
   }
 
   runStart(): void {
@@ -51,8 +55,11 @@ export class NdjsonReporter {
   }
 
   targetOutput(pid: number, fd: number, data: Buffer): void {
+    const key = `${pid}:${fd}`;
+    const decoder = this.decoders.get(key) ?? new StringDecoder("utf8");
+    this.decoders.set(key, decoder);
     // Frida signals EOF with an empty buffer.
-    if (data.length === 0) return;
-    this.record({ type: "target-output", pid, fd, text: data.toString("utf8") });
+    const text = data.length === 0 ? decoder.end() : decoder.write(data);
+    if (text !== "") this.record({ type: "target-output", pid, fd, text });
   }
 }

@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { cp, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { logger } from "./logger.js";
+import { escapeControlCharsExceptColors } from "./sanitize.js";
 
 const IMPORT_MARKER = "/// IMPORT TESTS SUITES ///";
 const AGENT_ENTRYPOINT_FILENAME = "agentRuntime.ts";
@@ -97,6 +98,14 @@ async function deleteWorkDir(workDir: string): Promise<void> {
   }
 }
 
+// The project's compiler options and types also apply to these files, which are only checked against frida-test's own.
+async function disableTypeCheck(dir: string): Promise<void> {
+  for (const name of await readdir(dir)) {
+    const file = path.join(dir, name);
+    await writeFile(file, `// @ts-nocheck\n${await readFile(file, "utf8")}`, "utf8");
+  }
+}
+
 async function prepareTypeCheckConfig(projectRoot: string, workDir: string): Promise<void> {
   const realTsconfigPath = path.join(projectRoot, "tsconfig.json");
   if (!existsSync(realTsconfigPath)) return;
@@ -105,6 +114,16 @@ async function prepareTypeCheckConfig(projectRoot: string, workDir: string): Pro
     extends: realTsconfigPath.replace(/\\/g, "/"),
     compilerOptions: {
       rootDir: projectRoot.replace(/\\/g, "/"),
+      // Null removes an inherited option: these describe the project's own build and stop frida-compile.
+      composite: null,
+      tsBuildInfoFile: null,
+      sourceMap: null,
+      inlineSources: null,
+      sourceRoot: null,
+      mapRoot: null,
+      declarationMap: null,
+      emitDeclarationOnly: null,
+      isolatedDeclarations: null,
     },
     include: [],
     exclude: [],
@@ -156,6 +175,7 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
   try {
     logger.info(`Agent runtime found in ${agentRuntimeSrcDir}`);
     await cp(agentRuntimeSrcDir, workDir, { recursive: true });
+    await disableTypeCheck(workDir);
 
     const entrypointPath = path.join(workDir, AGENT_ENTRYPOINT_FILENAME);
 
@@ -164,16 +184,21 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
       throw new Error(`Marker "${IMPORT_MARKER}" not found in ${entrypointPath}`);
     }
 
-    const importStatements = testSuitePaths
-      .map((suitePath) => {
-        const absolute = path.resolve(suitePath).replace(/\\/g, "/");
-        const specifier = absolute.replace(/\.tsx?$/, "");
-        return `import ${JSON.stringify(specifier)};`;
-      })
-      .join("\n");
+    const suiteFiles = testSuitePaths.map((suitePath) => path.resolve(suitePath).replace(/\\/g, "/"));
+    const importStatements = [
+      ...suiteFiles.map((file, i) => `import * as suite${i} from ${JSON.stringify(file)};`),
+      // Used, so that the suites also stay in the bundle of a project whose package.json has "sideEffects": false.
+      `export const suites: unknown[] = [${suiteFiles.map((_, i) => `suite${i}`).join(", ")}];`,
+    ].join("\n");
 
-    await writeFile(entrypointPath, agentSource.replace(IMPORT_MARKER, importStatements), "utf8");
+    await writeFile(
+      entrypointPath,
+      agentSource.replace(IMPORT_MARKER, () => importStatements),
+      "utf8",
+    );
 
+    // Keeps "type" and "sideEffects" of the project's package.json away from the runtime's files.
+    await writeFile(path.join(workDir, "package.json"), JSON.stringify({ type: "module" }), "utf8");
     await prepareTypeCheckConfig(projectRoot, workDir);
 
     const outfilePath = path.join(workDir, AGENT_BUNDLE_FILENAME);
@@ -186,7 +211,7 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });
-    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    const output = escapeControlCharsExceptColors(`${result.stdout ?? ""}${result.stderr ?? ""}`);
     if (output !== "") process.stderr.write(output.endsWith("\n") ? output : `${output}\n`);
     if (result.error !== undefined || result.status !== 0) {
       throw new Error(

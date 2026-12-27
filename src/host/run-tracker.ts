@@ -93,8 +93,13 @@ export class RunTracker {
       counts = add(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
     }
 
-    const finishedNames = new Set(this.finishedSuites.map((suite) => suite.name));
-    let currentHandled = false;
+    // Suites run in the order of the plan, and several can have the same name.
+    const unfinished = [...this.plan];
+    const takePlanned = (name: string): PlannedSuite | undefined => {
+      const index = unfinished.findIndex((suite) => suite.name === name);
+      return index === -1 ? undefined : unfinished.splice(index, 1)[0];
+    };
+    for (const suite of this.finishedSuites) takePlanned(suite.name);
 
     if (this.currentSuite !== undefined) {
       const suiteName = this.currentSuite;
@@ -110,7 +115,7 @@ export class RunTracker {
         }
       }
 
-      const planned = this.plan.find((suite) => suite.name === suiteName)?.tests ?? 0;
+      const planned = takePlanned(suiteName)?.tests ?? 0;
       const notRun = Math.max(0, planned - testsAccountedFor);
       const testResult = buildTree(suiteName, leaves);
       counts = add(counts, countResult(testResult));
@@ -126,11 +131,9 @@ export class RunTracker {
         counts = add(counts, { total: notRun, passed: 0, failed: notRun, skipped: 0 });
       }
       synthesizedSuites.push({ name: suiteName, status: "failed", testResult });
-      currentHandled = true;
     }
 
-    for (const suite of this.plan) {
-      if (finishedNames.has(suite.name) || (currentHandled && suite.name === this.currentSuite)) continue;
+    for (const suite of unfinished) {
       synthesizedSuites.push({
         name: suite.name,
         status: "failed",
@@ -146,9 +149,10 @@ export class RunTracker {
       counts = add(counts, { total: suite.tests, passed: 0, failed: suite.tests, skipped: 0 });
     }
 
-    // Aborted before run-started arrived (e.g. during describe collection).
-    if (this.plan.length === 0 && synthesizedSuites.length === 0 && this.finishedSuites.length === 0) {
-      const name = "(run did not start)";
+    // Aborted before run-started arrived (e.g. during describe collection), or after the last test.
+    if (counts.failed === 0) {
+      const started = this.plan.length > 0 || synthesizedSuites.length > 0 || this.finishedSuites.length > 0;
+      const name = started ? "(run did not finish)" : "(run did not start)";
       synthesizedSuites.push({
         name,
         status: "failed",

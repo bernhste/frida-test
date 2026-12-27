@@ -1,17 +1,18 @@
-import {
-  type AgentMessage,
-  type FailureReason,
-  type HostMessage,
-  type PlannedSuite,
-  type RunOptions,
-  type RunSummary,
-  type SourceLocation,
-  type StepKind,
-  type TestError,
-  type TestResult,
-  type TestStatus,
-  type TestSuiteResult,
+import type {
+  AgentMessage,
+  FailureReason,
+  HostMessage,
+  PlannedSuite,
+  RunOptions,
+  RunSummary,
+  SourceLocation,
+  StepKind,
+  TestError,
+  TestResult,
+  TestStatus,
+  TestSuiteResult,
 } from "frida-test/protocol.js";
+import { describeThrown, formatValue } from "./format.js";
 import { AssertionError } from "./matchers.js";
 
 // Declared locally so consumers of globals.d.ts don't need @types/frida-gum installed.
@@ -28,6 +29,14 @@ type NodeMode = "skip" | "only";
 const DEFAULT_TEST_TIMEOUT_MS = 5000;
 // The largest delay that the timers of the agent and the host's watchdog both support.
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// Kept from before the test files load, as a test can replace Date.now.
+const now = Date.now;
+
+// The clock of the target can be set back during a run.
+function elapsedSince(start: number): number {
+  return Math.max(0, now() - start);
+}
 
 export interface DescribeFn {
   (name: string, fn: TestFn): void;
@@ -85,7 +94,43 @@ function currentFrame(): Frame {
 }
 
 function registerNode(kind: NodeKind, name: string, fn: TestFn, mode?: NodeMode, timeoutMs?: number): void {
-  currentFrame().children.push({ kind, name, fn, mode, timeoutMs, location: callerLocation() });
+  const node: TestSuiteNode = { kind, name: nameText(name), fn, mode, timeoutMs, location: callerLocation() };
+  if (typeof fn !== "function") {
+    node.fn = failWith(`${kind}(${JSON.stringify(node.name)}) needs a function as its second argument, but got ${formatValue(fn)}`);
+  } else if (safely(() => Number.isNaN(effectiveTimeoutMs(timeoutMs))) !== false) {
+    node.fn = failWith(`${kind}(${JSON.stringify(node.name)}) needs a number of milliseconds as its timeout, but got ${formatValue(timeoutMs)}`);
+    node.timeoutMs = undefined;
+  }
+  currentFrame().children.push(node);
+}
+
+function registerHook(kind: keyof HooksBag, fn: HookFn): void {
+  const hook = typeof fn === "function" ? fn : failWith(`${kind}() needs a function, but got ${formatValue(fn)}`);
+  currentFrame().hooks[kind].push(hook);
+}
+
+// The error is created here so that its stack names the line that registers the test or hook.
+function failWith(message: string): () => never {
+  const error = new Error(message);
+  return () => {
+    throw error;
+  };
+}
+
+// The types only allow strings, but untyped code can pass anything.
+function nameText(name: unknown): string {
+  if (typeof name === "string") return name;
+  if (typeof name !== "function") return describeThrown(name);
+  const functionName = safely(() => name.name);
+  return typeof functionName === "string" && functionName !== "" ? functionName : formatValue(name);
+}
+
+function safely<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
 const STACK_FRAME_LOCATION = /([^\s()]+):(\d+):(\d+)\)?$/;
@@ -119,43 +164,30 @@ itImpl.only = (name: string, fn: TestFn, timeoutMs?: number): void => registerNo
 export const it: ItFn = itImpl;
 export const test: ItFn = itImpl;
 
-export const beforeEach = (fn: HookFn): void => {
-  currentFrame().hooks.beforeEach.push(fn);
-};
-
-export const afterEach = (fn: HookFn): void => {
-  currentFrame().hooks.afterEach.push(fn);
-};
-
-export const beforeAll = (fn: HookFn): void => {
-  currentFrame().hooks.beforeAll.push(fn);
-};
-
-export const afterAll = (fn: HookFn): void => {
-  currentFrame().hooks.afterAll.push(fn);
-};
+export const beforeEach = (fn: HookFn): void => registerHook("beforeEach", fn);
+export const afterEach = (fn: HookFn): void => registerHook("afterEach", fn);
+export const beforeAll = (fn: HookFn): void => registerHook("beforeAll", fn);
+export const afterAll = (fn: HookFn): void => registerHook("afterAll", fn);
 
 // GumJS on V8 exposes Error.stack as a boxed String object; unwrap via prototype in case toString was overridden.
 function stringOrUndefined(value: unknown): string | undefined {
   if (typeof value === "string") return value;
-  if (value instanceof String) {
-    try {
-      return String.prototype.valueOf.call(value);
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
+  return safely(() => (value instanceof String ? String.prototype.valueOf.call(value) : undefined));
 }
 
+function isInstance<T>(value: unknown, type: abstract new (...args: never[]) => T): value is T {
+  return safely(() => value instanceof type) === true;
+}
+
+// A test can throw anything, also a value that throws again when it is read.
 function serializeError(err: unknown): TestError {
-  if (err instanceof AssertionError && err.expected !== undefined && err.actual !== undefined) {
-    return { message: String(err.message), stack: stringOrUndefined(err.stack), matcher: err.matcher, expected: err.expected, actual: err.actual };
+  if (!isInstance(err, Error)) return { message: describeThrown(err) };
+  const message = safely(() => String(err.message)) ?? describeThrown(err);
+  const stack = stringOrUndefined(safely(() => err.stack));
+  if (isInstance(err, AssertionError) && err.expected !== undefined && err.actual !== undefined) {
+    return { message, stack, matcher: err.matcher, expected: err.expected, actual: err.actual };
   }
-  if (err instanceof Error) {
-    return { message: String(err.message), stack: stringOrUndefined(err.stack) };
-  }
-  return { message: String(err) };
+  return { message, stack };
 }
 
 class TimeoutError extends Error {}
@@ -167,7 +199,7 @@ interface Failure {
 
 function toFailure(err: unknown): Failure {
   const error = serializeError(err);
-  return err instanceof TimeoutError ? { error, failureReason: "timeout" } : { error };
+  return isInstance(err, TimeoutError) ? { error, failureReason: "timeout" } : { error };
 }
 
 let emitMessage: (message: AgentMessage) => void = () => {};
@@ -298,10 +330,13 @@ async function collectAll(nodes: TestSuiteNode[]): Promise<void> {
   }
 }
 
-function markSubtreeHasOnly(nodes: TestSuiteNode[]): boolean {
+// An .only counts if a test runs because of it: one that .skip disables must not skip the rest of the run.
+function markSubtreeHasOnly(nodes: TestSuiteNode[], ancestorOnly: boolean = false): boolean {
   let found = false;
   for (const node of nodes) {
-    const hasOnly = node.mode === "only" || markSubtreeHasOnly(node.children ?? []);
+    const only = ancestorOnly || node.mode === "only";
+    const runs = node.kind === "it" || node.expandError !== undefined;
+    const hasOnly = node.mode !== "skip" && ((only && runs) || markSubtreeHasOnly(node.children ?? [], only));
     node.subtreeHasOnly = hasOnly;
     found ||= hasOnly;
   }
@@ -330,8 +365,12 @@ interface RunCtx {
   ancestorOnly: boolean;
 }
 
+function isExplicitlySkipped(node: TestSuiteNode, ctx: RunCtx): boolean {
+  return ctx.ancestorSkipped || node.mode === "skip";
+}
+
 function isNodeSkipped(node: TestSuiteNode, ctx: RunCtx): boolean {
-  if (ctx.ancestorSkipped || node.mode === "skip" || node.matchesFilter === false) return true;
+  if (isExplicitlySkipped(node, ctx) || node.matchesFilter === false) return true;
   if (!ctx.anyOnly) return false;
 
   const onlyHere = ctx.ancestorOnly || node.mode === "only";
@@ -342,24 +381,30 @@ function isNodeSkipped(node: TestSuiteNode, ctx: RunCtx): boolean {
 function childRunCtx(node: TestSuiteNode, ctx: RunCtx): RunCtx {
   return {
     anyOnly: ctx.anyOnly,
-    ancestorSkipped: ctx.ancestorSkipped || node.mode === "skip",
+    ancestorSkipped: isExplicitlySkipped(node, ctx),
     ancestorOnly: ctx.ancestorOnly || node.mode === "only",
   };
 }
 
-function buildSkippedResult(node: TestSuiteNode): { result: TestResult; counts: Counts } {
+// The filter or an .only elsewhere can't tell which tests a describe() that threw would have had, so it fails.
+function buildSkippedResult(node: TestSuiteNode, ctx: RunCtx): { result: TestResult; counts: Counts } {
   if (node.kind === "it") {
     return { result: located({ name: node.name, status: "skipped", durationMs: 0 }, node), counts: { total: 1, passed: 0, failed: 0, skipped: 1 } };
+  }
+  if (node.expandError && !isExplicitlySkipped(node, ctx)) {
+    const { result, counts } = buildFailedSuite(node, { error: node.expandError }, 0);
+    return { result: located(result, node), counts };
   }
 
   const children: TestResult[] = [];
   let counts = ZERO_COUNTS;
   for (const child of node.children ?? []) {
-    const childRun = buildSkippedResult(child);
+    const childRun = buildSkippedResult(child, childRunCtx(node, ctx));
     children.push(childRun.result);
     counts = addCounts(counts, childRun.counts);
   }
-  return { result: located({ name: node.name, status: "skipped", durationMs: 0, children }, node), counts };
+  const status: TestStatus = counts.failed > 0 ? "failed" : "skipped";
+  return { result: located({ name: node.name, status, durationMs: 0, children }, node), counts };
 }
 
 function failedChildren(node: TestSuiteNode, nodes: TestSuiteNode[]): TestResult[] {
@@ -369,6 +414,16 @@ function failedChildren(node: TestSuiteNode, nodes: TestSuiteNode[]): TestResult
       child,
     ),
   );
+}
+
+function buildFailedSuite(node: TestSuiteNode, failure: Failure, durationMs: number): { result: TestResult; counts: Counts } {
+  const children = failedChildren(node, node.children ?? []);
+  // Count an empty failed suite as 1 failure so it isn't reported as 0 failed.
+  const failedCount = Math.max(1, children.length);
+  return {
+    result: { name: node.name, status: "failed", durationMs, ...failure, children },
+    counts: { total: failedCount, passed: 0, failed: failedCount, skipped: 0 },
+  };
 }
 
 async function runTestSuiteNode(
@@ -387,31 +442,19 @@ async function runNode(
   ctx: RunCtx,
   parentPath: string[],
 ): Promise<{ result: TestResult; counts: Counts }> {
-  const start = Date.now();
+  const start = now();
   const path = [...parentPath, node.name];
 
   if (node.kind === "describe") {
     const nodes = node.children ?? [];
     const hooks = node.hooks ?? createHooksBag();
-    const error = node.expandError;
 
-    if (error) {
-      const children = failedChildren(node, nodes);
-      // Count an empty failed suite as 1 failure so it isn't reported as 0 failed.
-      const failedCount = Math.max(1, children.length);
-      const counts: Counts = { total: failedCount, passed: 0, failed: failedCount, skipped: 0 };
-      const result: TestResult = {
-        name: node.name,
-        status: "failed",
-        durationMs: Date.now() - start,
-        error,
-        children,
-      };
-      return { result, counts };
+    if (node.expandError) {
+      return buildFailedSuite(node, { error: node.expandError }, elapsedSince(start));
     }
 
     if (isNodeSkipped(node, ctx)) {
-      return buildSkippedResult(node);
+      return buildSkippedResult(node, ctx);
     }
 
     const combinedHooks: EachHooks = {
@@ -421,18 +464,8 @@ async function runNode(
 
     const beforeAllFailure = await runSetupHooks(hooks.beforeAll, "beforeAll", path, node.location);
     if (beforeAllFailure) {
-      const children = failedChildren(node, nodes);
       await runTeardownHooks(hooks.afterAll, "afterAll", path, node.location);
-      const failedCount = Math.max(1, children.length);
-      const counts: Counts = { total: failedCount, passed: 0, failed: failedCount, skipped: 0 };
-      const result: TestResult = {
-        name: node.name,
-        status: "failed",
-        durationMs: Date.now() - start,
-        ...beforeAllFailure,
-        children,
-      };
-      return { result, counts };
+      return buildFailedSuite(node, beforeAllFailure, elapsedSince(start));
     }
 
     const children: TestResult[] = [];
@@ -450,12 +483,12 @@ async function runNode(
     }
 
     const status: TestStatus = counts.failed > 0 ? "failed" : "passed";
-    const result: TestResult = { name: node.name, status, durationMs: Date.now() - start, children };
+    const result: TestResult = { name: node.name, status, durationMs: elapsedSince(start), children };
     return { result, counts };
   }
 
   if (isNodeSkipped(node, ctx)) {
-    return buildSkippedResult(node);
+    return buildSkippedResult(node, ctx);
   }
 
   const beforeEachFailure = await runSetupHooks(parentHooks.beforeEach, "beforeEach", path, node.location);
@@ -483,7 +516,7 @@ async function runNode(
     counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
   }
 
-  result = located({ ...result, durationMs: Date.now() - start }, node);
+  result = located({ ...result, durationMs: elapsedSince(start) }, node);
   if (currentSuite !== undefined) {
     emitMessage({ type: "test-finished", suite: currentSuite, path, result });
   }
@@ -516,7 +549,7 @@ export async function runTests(
 }
 
 async function runAll(nodes: TestSuiteNode[], emit: (message: AgentMessage) => void, testNamePattern: string | undefined): Promise<RunSummary> {
-  const start = Date.now();
+  const start = now();
 
   await collectAll(nodes);
   const anyOnly = markSubtreeHasOnly(nodes);
@@ -541,7 +574,7 @@ async function runAll(nodes: TestSuiteNode[], emit: (message: AgentMessage) => v
       return suiteResult;
     });
     await runTeardownHooks(rootHooks.afterAll, "afterAll", []);
-    return { total: nodes.length, passed: 0, failed: nodes.length, skipped: 0, durationMs: Date.now() - start, testSuitesResults };
+    return { total: nodes.length, passed: 0, failed: nodes.length, skipped: 0, durationMs: elapsedSince(start), testSuitesResults };
   }
 
   const parentHooks: EachHooks = { beforeEach: rootHooks.beforeEach, afterEach: rootHooks.afterEach };
@@ -583,5 +616,5 @@ async function runAll(nodes: TestSuiteNode[], emit: (message: AgentMessage) => v
     counts = addCounts(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
   }
 
-  return { ...counts, durationMs: Date.now() - start, testSuitesResults };
+  return { ...counts, durationMs: elapsedSince(start), testSuitesResults };
 }

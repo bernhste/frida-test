@@ -36,27 +36,50 @@ export interface Mock {
 
 export const isMock = (value: unknown): value is Mock => typeof value === "function" && Array.isArray((value as Partial<Mock>).mock?.calls);
 
+// The prototype property is read-only on a class and on a built-in constructor, which need new, and writable on a function.
+const isClass = (impl: AnyFn): boolean => Object.getOwnPropertyDescriptor(impl, "prototype")?.writable === false;
+
 export function createMockFunction(defaultImpl: AnyFn | undefined, name: string): Mock {
   const calls: unknown[][] = [];
   const results: MockResult[] = [];
+  // The number of the call that each result belongs to: a recursive call ends before the call that made it.
+  const resultCalls: number[] = [];
+  let callCount = 0;
   const instances: unknown[] = [];
   const contexts: unknown[] = [];
   const onceQueue: AnyFn[] = [];
   let persistentImpl: AnyFn | undefined = defaultImpl;
   let mockedName = name;
 
+  const addResult = (call: number, result: MockResult): void => {
+    let index = results.length;
+    while (index > 0 && resultCalls[index - 1]! > call) index--;
+    results.splice(index, 0, result);
+    resultCalls.splice(index, 0, call);
+  };
+
+  const construct = (impl: AnyFn, args: unknown[], placeholder: unknown): unknown => {
+    const instance: unknown = Reflect.construct(impl, args);
+    for (const list of [instances, contexts]) {
+      const index = list.indexOf(placeholder);
+      if (index !== -1) list[index] = instance;
+    }
+    return instance;
+  };
+
   function invoke(this: unknown, ...args: unknown[]): unknown {
+    const call = callCount++;
     calls.push(args);
     contexts.push(this);
     if (new.target !== undefined) instances.push(this);
 
     const impl = onceQueue.shift() ?? persistentImpl ?? ((): undefined => undefined);
     try {
-      const value = impl.apply(this, args);
-      results.push({ type: "return", value });
+      const value: unknown = new.target !== undefined && isClass(impl) ? construct(impl, args, this) : impl.apply(this, args);
+      addResult(call, { type: "return", value });
       return value;
     } catch (error) {
-      results.push({ type: "throw", value: error });
+      addResult(call, { type: "throw", value: error });
       throw error;
     }
   }
@@ -79,6 +102,7 @@ export function createMockFunction(defaultImpl: AnyFn | undefined, name: string)
   mock.mockClear = (): Mock => {
     calls.length = 0;
     results.length = 0;
+    resultCalls.length = 0;
     instances.length = 0;
     contexts.length = 0;
     return mock;

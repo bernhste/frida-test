@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { watchPaths } from "../../src/host/watch.js";
+import { ChangeSource, watchPaths } from "../../src/host/watch.js";
 
 function waitFor(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,6 +54,72 @@ describe("watchPaths", () => {
     }
   });
 
+  it("ignores its own files, node_modules and .git", async () => {
+    const report = join(root, "reports", "report.json");
+    for (const dir of [".frida-test-cache", "node_modules", ".git", "reports"]) await mkdir(join(root, dir));
+    const onChange = jest.fn();
+    const handle = watchPaths([root], onChange, 50, report);
+    try {
+      for (const dir of [".frida-test-cache", "node_modules", ".git"]) await writeFile(join(root, dir, "a.test.ts"), "1");
+      await writeFile(report, "{}");
+      await waitFor(300);
+      expect(onChange).not.toHaveBeenCalled();
+      await writeFile(join(root, "reports", "data.json"), "{}");
+      await waitFor(300);
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("watches a folder inside of an ignored one when it is given", async () => {
+    const dir = join(root, "node_modules", "pkg");
+    await mkdir(dir, { recursive: true });
+    const onChange = jest.fn();
+    const handle = watchPaths([dir], onChange, 50);
+    try {
+      await writeFile(join(dir, "a.test.ts"), "1");
+      await waitFor(300);
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("follows a single file that is replaced, and ignores its neighbours", async () => {
+    const file = join(root, "a.test.ts");
+    await writeFile(file, "1");
+    const onChange = jest.fn();
+    const handle = watchPaths([file], onChange, 50);
+    try {
+      for (let save = 1; save <= 3; save++) {
+        await writeFile(join(root, "a.tmp"), String(save));
+        await waitFor(150);
+        expect(onChange).toHaveBeenCalledTimes(save - 1);
+        await rename(join(root, "a.tmp"), file);
+        await waitFor(150);
+        expect(onChange).toHaveBeenCalledTimes(save);
+      }
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("sees a change of the file that a symbolic link points to", async () => {
+    await mkdir(join(root, "real"));
+    await writeFile(join(root, "real", "a.test.ts"), "1");
+    await symlink(join(root, "real", "a.test.ts"), join(root, "link.test.ts"));
+    const onChange = jest.fn();
+    const handle = watchPaths([join(root, "link.test.ts")], onChange, 50);
+    try {
+      await writeFile(join(root, "real", "a.test.ts"), "2");
+      await waitFor(300);
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.close();
+    }
+  });
+
   it("stops reporting changes after close()", async () => {
     const onChange = jest.fn();
     const handle = watchPaths([root], onChange, 50);
@@ -61,6 +127,25 @@ describe("watchPaths", () => {
     await writeFile(join(root, "a.test.ts"), "1");
     await waitFor(300);
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChangeSource", () => {
+  it("keeps a change that comes while nobody listens, and reports it once", async () => {
+    const changes = new ChangeSource([root], { debounceMs: 20 });
+    try {
+      await writeFile(join(root, "a.test.ts"), "1");
+      await waitFor(150);
+      await changes.next();
+      const onChange = jest.fn();
+      changes.listen(onChange);
+      expect(onChange).not.toHaveBeenCalled();
+      await writeFile(join(root, "a.test.ts"), "2");
+      await waitFor(150);
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      changes.close();
+    }
   });
 });
 
@@ -75,7 +160,11 @@ describe("startWatchLoop", () => {
 
     await writeFile(join(root, "a.test.ts"), "1");
 
-    const runner = { isInitialized: true, reload: jest.fn(async (_bundle: string) => {}) };
+    const runner = {
+      isInitialized: true,
+      reload: jest.fn(async (_bundle: string, _start?: unknown) => {}),
+      resumePausedTarget: jest.fn(async () => {}),
+    };
     const runAndReport = jest.fn(async () => {});
 
     const loop = startWatchLoop({
@@ -92,7 +181,7 @@ describe("startWatchLoop", () => {
 
       expect(collectTestSuitePaths).toHaveBeenCalledWith([root]);
       expect(bundleAgent).toHaveBeenCalled();
-      expect(runner.reload).toHaveBeenCalledWith("BUNDLE2");
+      expect(runner.reload).toHaveBeenCalledWith("BUNDLE2", undefined);
       expect(runAndReport).toHaveBeenCalledTimes(1);
     } finally {
       await loop.stop();
@@ -111,7 +200,11 @@ describe("startWatchLoop", () => {
 
     await writeFile(join(root, "a.test.ts"), "1");
 
-    const runner = { isInitialized: true, reload: jest.fn(async (_bundle: string) => {}) };
+    const runner = {
+      isInitialized: true,
+      reload: jest.fn(async (_bundle: string, _start?: unknown) => {}),
+      resumePausedTarget: jest.fn(async () => {}),
+    };
     let resolveFirstRun: () => void = () => {};
     let callCount = 0;
     const runAndReport = jest.fn(() => {
@@ -160,7 +253,11 @@ describe("startWatchLoop", () => {
     const { startWatchLoop } = require("../../src/host/watch.js") as typeof import("../../src/host/watch.js");
 
     await writeFile(join(root, "a.test.ts"), "1");
-    const runner = { isInitialized: true, reload: jest.fn(async (_bundle: string) => {}) };
+    const runner = {
+      isInitialized: true,
+      reload: jest.fn(async (_bundle: string, _start?: unknown) => {}),
+      resumePausedTarget: jest.fn(async () => {}),
+    };
     const runAndReport = jest.fn(async () => {});
 
     const loop = startWatchLoop({ srcPaths: [root], runner: runner as never, bundleOptions: {}, runAndReport, debounceMs: 20 });
@@ -192,6 +289,7 @@ describe("startWatchLoop", () => {
     const runner = {
       isInitialized: true,
       reload: jest.fn<(bundle: string) => Promise<void>>().mockRejectedValueOnce(loadError).mockResolvedValue(undefined),
+      resumePausedTarget: jest.fn(async () => {}),
     };
     const runAndReport = jest.fn(async () => {});
 
@@ -229,8 +327,8 @@ describe("startWatchLoop", () => {
     await writeFile(join(root, "a.test.ts"), "1");
     const runner = {
       isInitialized: false,
-      initialize: jest.fn(async (_bundle: string) => {}),
-      reload: jest.fn(async (_bundle: string) => {}),
+      initialize: jest.fn(async (_bundle: string, _start?: unknown) => {}),
+      reload: jest.fn(async (_bundle: string, _start?: unknown) => {}),
     };
     const runAndReport = jest.fn(async () => {});
 
@@ -240,7 +338,7 @@ describe("startWatchLoop", () => {
       await writeFile(join(root, "a.test.ts"), "2");
       await waitFor(300);
 
-      expect(runner.initialize).toHaveBeenCalledWith("BUNDLE2");
+      expect(runner.initialize).toHaveBeenCalledWith("BUNDLE2", undefined);
       expect(runner.reload).not.toHaveBeenCalled();
       expect(runAndReport).toHaveBeenCalledTimes(1);
     } finally {
@@ -259,7 +357,7 @@ describe("startWatchLoop", () => {
     const { startWatchLoop } = require("../../src/host/watch.js") as typeof import("../../src/host/watch.js");
 
     await writeFile(join(root, "a.test.ts"), "1");
-    const runner = { isInitialized: true, isTargetLost: false, reload: jest.fn(async (_bundle: string) => {}) };
+    const runner = { isInitialized: true, isTargetLost: false, reload: jest.fn(async (_bundle: string, _start?: unknown) => {}) };
     const runAndReport = jest.fn(async () => {
       runner.isTargetLost = true;
     });

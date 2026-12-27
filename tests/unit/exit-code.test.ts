@@ -14,6 +14,10 @@ describe("exitCodeFor", () => {
     expect(exitCodeFor({ failed: 1 })).toBe(1);
   });
 
+  it("returns 1 for an aborted run without a failed test", () => {
+    expect(exitCodeFor({ failed: 0, aborted: { reason: "crashed", message: "gone" } })).toBe(1);
+  });
+
   it("returns 1 when multiple tests failed", () => {
     expect(exitCodeFor({ failed: 3 })).toBe(1);
   });

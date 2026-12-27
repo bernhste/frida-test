@@ -64,6 +64,83 @@ describe("Value equality", () => {
     });
   });
 
+  describe("containers", () => {
+    it("should ignore undefined items at the end of an array, but not undefined arguments of a mock", () => {
+      expect([1, undefined]).toEqual([1]);
+      expect([1, 2]).not.toEqual([1]);
+      const mock = fn();
+      mock();
+      expect(mock).toHaveBeenCalledWith();
+      expect(mock).not.toHaveBeenCalledWith(undefined);
+    });
+    it("should compare typed arrays completely", () => {
+      expect(new Uint8Array([1, 2])).toEqual(new Uint8Array([1, 2]));
+      expect(new Uint8Array([1, 2])).not.toEqual(new Uint8Array([1, 3]));
+      expect(new Float32Array([NaN, 0])).toEqual(new Float32Array([NaN, 0]));
+      expect(new Float32Array([0])).not.toEqual(new Float32Array([-0]));
+      expect({ data: new Uint8Array([1, 2, 3]) }).toMatchObject({ data: new Uint8Array([1, 2, 3]) });
+      expect({ data: new Uint8Array([1, 2, 3]) }).not.toMatchObject({ data: new Uint8Array([1, 2]) });
+    });
+    it("should find pointers that are keys of a Map by their address", () => {
+      const names = (first: number) =>
+        new Map([
+          [ptr(first), "a"],
+          [ptr(2), "b"],
+        ]);
+      expect(names(1)).toEqual(names(1));
+      expect(names(1)).not.toEqual(names(3));
+      expect(new Map([[ptr(1), "a"]])).not.toEqual(new Map([[ptr(1), "b"]]));
+    });
+    it("should compare symbol keys, and own keys that are named like inherited ones", () => {
+      const key = Symbol("key");
+      expect({ [key]: 1 }).toEqual({ [key]: 1 });
+      expect({ [key]: 1 }).not.toEqual({ [key]: 2 });
+      class Named {
+        _name = "x";
+        get name(): string {
+          return this._name;
+        }
+      }
+      expect({ name: "x" } as object).not.toEqual(new Named());
+      expect(new Named()).toMatchObject({ name: "x" });
+    });
+    it("should compare a long list, and objects that are shared by many properties", () => {
+      const list = (length: number): object => {
+        let node: object = {};
+        for (let i = 0; i < length; i++) node = { i, next: node };
+        return node;
+      };
+      const shared = (depth: number): object => {
+        let value: object = { leaf: 1 };
+        for (let i = 0; i < depth; i++) value = { left: value, right: value };
+        return value;
+      };
+      expect(list(500)).toEqual(list(500));
+      expect(list(500)).not.toEqual(list(501));
+      expect(shared(30)).toEqual(shared(30));
+    });
+  });
+
+  describe("objects without keys", () => {
+    it("should compare boxed primitives by value", () => {
+      expect(Object(1)).toEqual(Object(1));
+      expect(Object(1)).not.toEqual(Object(2));
+      expect(Object(true)).not.toEqual(Object(false));
+    });
+    it("should take objects of Frida that hide their state as equal only to themselves", () => {
+      const [first, second] = [new ModuleMap(), new ModuleMap(() => false)];
+      expect(first).toEqual(first);
+      expect(first).not.toEqual(second);
+      expect(new ApiResolver("module")).not.toEqual(new ApiResolver("module"));
+    });
+    it("should take instances of a class of the project as equal", () => {
+      class Empty {}
+      expect(new Empty()).toEqual(new Empty());
+      expect(Object.create(null)).toEqual(Object.create(null));
+      expect([][Symbol.iterator]()).toEqual([][Symbol.iterator]());
+    });
+  });
+
   describe("Frida's data objects", () => {
     const [libcName, otherName] = Process.platform === "darwin" ? ["libsystem_kernel.dylib", "libsystem_c.dylib"] : ["libc.so", "libm.so"];
     const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -84,6 +161,17 @@ describe("Value equality", () => {
       expect(symbolOf("getpid")).toEqual(symbolOf("getpid"));
       expect(symbolOf("getpid")).not.toEqual(symbolOf("getppid"));
       expect(symbolOf("getpid")).toMatchObject({ moduleName: libcName });
+    });
+    it("should compare Instructions by their fields", () => {
+      const instructionOf = (name: string) => Instruction.parse(libc().getExportByName(name));
+      const [first, second] = [instructionOf("getpid"), instructionOf("getppid")];
+      expect(first).toEqual(instructionOf("getpid"));
+      expect(first).not.toEqual(second);
+      expect([first]).not.toContainEqual(second);
+      expect(first).toMatchObject(instructionOf("getpid"));
+      expect(first).not.toMatchObject(second);
+      expect(first).toMatchObject({ address: first.address, size: first.size, mnemonic: first.mnemonic, next: first.next });
+      expect(first as object).not.toEqual({});
     });
     it("should not consider a Module equal to a DebugSymbol", () => {
       expect(libc() as unknown).not.toEqual(symbolOf("getpid"));

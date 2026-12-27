@@ -7,9 +7,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const cliPath = path.join(repoRoot, "bin", "frida-test.js");
+const cliPath = process.env.FRIDA_TEST_CLI ?? path.join(repoRoot, "bin", "frida-test.js");
 const fixtures = path.join(repoRoot, "tests", "integration", "cli", "fixtures");
 const abortedRunDir = path.join(fixtures, "aborted-run");
+const interruptedDir = path.join(fixtures, "interrupted");
 const targetArgs = process.argv.slice(2);
 // The fixtures' steps answer within milliseconds, so the checks don't wait frida-test's 5 s before they call an agent blocked.
 const WATCHDOG_GRACE_MS = 1000;
@@ -18,19 +19,21 @@ const RUN_TIMEOUT_MS = 120_000;
 
 let cliOutput = "";
 
-async function runCli(args) {
+async function runCli(args, { target = targetArgs, onStart = () => {}, onOutput = () => {} } = {}) {
   const outDir = await mkdtemp(path.join(tmpdir(), "frida-test-cli-"));
   const outPath = path.join(outDir, "report.json");
   try {
-    const child = spawn(process.execPath, [cliPath, ...targetArgs, "-o", outPath, ...args], {
+    const child = spawn(process.execPath, [cliPath, ...target, "-o", outPath, ...args], {
       cwd: repoRoot,
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, FORCE_COLOR: "0", FRIDA_TEST_WATCHDOG_GRACE_MS: String(WATCHDOG_GRACE_MS) },
     });
+    onStart(child);
     let output = "";
     const onData = (chunk) => {
       output += chunk;
       cliOutput += chunk;
+      onOutput(output, child);
     };
     child.stdout.on("data", onData);
     child.stderr.on("data", onData);
@@ -48,6 +51,25 @@ async function runCli(args) {
   } finally {
     await rm(outDir, { recursive: true, force: true });
   }
+}
+
+function runInterrupted(signal, args) {
+  let sent = false;
+  return runCli([...args, interruptedDir], {
+    onOutput: (output, child) => {
+      if (sent || !/target pid \d+/.test(output)) return;
+      sent = true;
+      child.kill(signal);
+    },
+  });
+}
+
+const targetPids = (output) => [...output.matchAll(/target pid (\d+)/g)].map((match) => match[1]);
+
+async function isRunning(pid) {
+  const spawnOption = targetArgs.findIndex((arg) => arg === "-f" || arg === "--file");
+  const { code } = await runCli([path.join(abortedRunDir, "survivor.test.ts")], { target: [...targetArgs.toSpliced(spawnOption, 2), "-p", pid] });
+  return code === 0;
 }
 
 function findTest(report, name) {
@@ -98,6 +120,58 @@ const cases = [
       const { code, report } = await runCli(["--pause", path.join(fixtures, "pause")]);
       assert.equal(code, 0, "expected exit code 0");
       assert.equal(findTest(report, "resumes the target")?.status, "passed");
+    },
+  ],
+  [
+    "a target that dies after the last test fails the run",
+    async () => {
+      const { code, output, report } = await runCli([path.join(fixtures, "late-crash")]);
+      assert.equal(code, 1);
+      assert.match(output, / FAIL {2}1 test\(s\) failed/);
+      assert.equal(report.aborted?.reason, "crashed");
+      assert.deepEqual(
+        report.testSuitesResults.map((suite) => [suite.name, suite.status]),
+        [
+          ["late crash", "passed"],
+          ["(run did not finish)", "failed"],
+        ],
+      );
+    },
+  ],
+  [
+    "Ctrl+C and SIGTERM end the run and leave the target as the options say",
+    async () => {
+      for (const [signal, args, expectedCode, survives] of [
+        ["SIGINT", [], 130, true],
+        ["SIGTERM", ["--kill-on-exit"], 143, false],
+        ["SIGINT", ["--isolate"], 130, false],
+      ]) {
+        const { code, output, report } = await runInterrupted(signal, args);
+        const run = `${signal} with ${JSON.stringify(args)}`;
+        assert.equal(code, expectedCode, run);
+        assert.equal(report, undefined, `${run} must not write a report`);
+        const pids = targetPids(output);
+        assert.equal(pids.length, 1, `${run} must not start another file`);
+        assert.equal(await isRunning(pids[0]), survives, `${run}: the target ${survives ? "goes on" : "is gone"}`);
+      }
+    },
+  ],
+  [
+    "-t ends a run with --isolate before the next file",
+    async () => {
+      const { code, output } = await runCli(["-t", "6", "--isolate", interruptedDir]);
+      assert.equal(code, 1);
+      assert.match(output, /Test execution timed out after 6 second\(s\)/);
+      assert.ok(targetPids(output).length <= 1, "only the first file may have started");
+    },
+  ],
+  [
+    "a closed stdout ends the run with exit code 1 and no stack trace",
+    async () => {
+      const { code, output } = await runCli([interruptedDir], { onStart: (child) => child.stdout.destroy() });
+      assert.equal(code, 1);
+      assert.match(output, /Can't write to stdout/);
+      assert.doesNotMatch(output, /node:|^\s+at /m);
     },
   ],
 ];

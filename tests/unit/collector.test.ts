@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectTestSuitePaths } from "../../src/host/collector.js";
@@ -14,7 +14,7 @@ async function touch(rel: string): Promise<string> {
 }
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "collector-"));
+  root = await realpath(await mkdtemp(join(tmpdir(), "collector-")));
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -39,6 +39,13 @@ describe("collectTestSuitePaths", () => {
   it("accepts a single test file", async () => {
     const f = await touch("one.test.ts");
     expect(await collectTestSuitePaths([f])).toEqual([f]);
+  });
+
+  it("resolves a given path that is a symbolic link, as the compiler only knows the real files", async () => {
+    const f = await touch("real/one.test.ts");
+    await symlink(join(root, "real"), join(root, "folder-link"), "dir");
+    await symlink(f, join(root, "file-link.test.ts"));
+    expect(await collectTestSuitePaths([join(root, "folder-link"), join(root, "file-link.test.ts"), f])).toEqual([f]);
   });
 
   it("deduplicates overlapping paths", async () => {

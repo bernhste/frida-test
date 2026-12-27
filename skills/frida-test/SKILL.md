@@ -7,23 +7,23 @@ description: Write, run and debug tests for Frida agent code with frida-test, a 
 
 ## What It Is
 
-`frida-test` collects every `*.test.ts` file below the given directories, compiles them into one Frida agent, runs it in the target process and prints the results. The tests run **inside the target**, on Frida's JavaScript runtime and not on Node.js: they can use `Process`, `Module`, `Interceptor`, `Java`, `ObjC` and the rest of Frida's API, but no `node:*` module.
+`frida-test` collects every `*.test.ts` file below the given directories, compiles them into one Frida agent, runs it in the target process and prints the results. The tests run **inside the target**, on Frida's JavaScript runtime and not on Node.js: they can use `Process`, `Module`, `Interceptor` and the rest of Frida's API, but no `node:*` module. `Java` and `ObjC` aren't globals: install and import them (`import Java from "frida-java-bridge"`, `import ObjC from "frida-objc-bridge"`).
 
 It needs Node.js 24 or newer on the host and a target that Frida reaches (frida-server on the device, or Frida Gadget in the app).
 
 ```sh
-npm install --save-dev frida-test
+npm install --save-dev frida-test @types/frida-gum @types/node
 ```
 
 ```json
 {
   "compilerOptions": {
-    "types": ["frida-test"]
+    "types": ["frida-test", "frida-gum", "node"]
   }
 }
 ```
 
-The `types` entry in `tsconfig.json` makes the globals (`describe`, `it`, `expect`, `fridaTest`, ...) known. Don't import them, and don't import `@jest/globals`.
+The `types` entry in `tsconfig.json` makes the globals (`describe`, `it`, `expect`, `fridaTest`, ...), Frida's API and `console` known. Don't import them, and don't import `@jest/globals`.
 
 ## Workflow
 
@@ -62,8 +62,10 @@ describe("ClassLoader", () => {
 - **Never leave `.only` in a file.** It applies to all files of the run: every other test is skipped. To run some tests, use `-g <regex>`.
 - **A test or hook has 5 seconds**, unless `it()` gets a timeout in milliseconds as third argument. Don't raise it to hide a hang.
 - **Don't block the agent's thread** (a synchronous endless loop, a native call that never returns): the run ends there and the tests after it are not run.
-- **Await asynchronous assertions**: `await expect(promise).resolves...` and `.rejects...`.
-- **Skip what the target doesn't have** instead of letting it fail, e.g. `const describeJava = Java.available ? describe : describe.skip;`.
+- **Await every promise**, also assertions: `await expect(promise).resolves...` and `.rejects...`. What fails in a promise that nobody awaits is lost, and the test passes.
+- **Call `describe()` and `it()` while the file loads**, never in a callback such as `Java.perform()`: tests that are registered later never run, and the run still passes.
+- **Wait for a spawned Android app** once in `beforeAll`, and use `Java.use()` in the tests without `Java.perform()` (see [writing tests](./references/writing-tests.md#java-code-on-android)). Otherwise a test can pass before its assertions ran.
+- **Skip what the target doesn't have** instead of letting it fail, e.g. `const describeJava = Java.available ? describe : describe.skip;` with the imported `Java`.
 - **A crash of the target is a failed test**, reported for the test that was running. Fix the cause, and use `--isolate` to keep the other files running meanwhile.
 - **QuickJS and V8 differ** in error messages and stack formats. Don't assert on a whole stack, and run with `--runtime qjs` and `--runtime v8` if the agent must work on both.
 - **A test file is code with the target's privileges.** Against the local device that is your user account: don't run test files you have not read there ([Security](https://github.com/bernhste/frida-test/blob/main/docs/security.md)).
