@@ -3,10 +3,12 @@
 
 Usage: stage_gadget.py <out_dir> <simulator|device> [<frida_version>]
        stage_gadget.py --connected-iphone
+       stage_gadget.py --exit-on-suspend <app>
 
 The first form downloads the Frida Gadget of the frida version in package-lock.json and prints its path. The download
 is checked against the SHA-256 GitHub computed when the asset was uploaded. Set GITHUB_TOKEN where the GitHub API is
-rate limited, e.g. on a CI runner. The second form prints the UDID of the connected iPhone.
+rate limited, e.g. on a CI runner. The second form prints the UDID of the connected iPhone. The third makes an app
+exit when it leaves the foreground.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import hashlib
 import json
 import lzma
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -84,10 +87,21 @@ def connected_iphone() -> str:
     sys.exit("No connected iPhone found: connect one, or pass DEVICE_UDID=<udid>")
 
 
+def exit_on_suspend(app: Path) -> None:
+    plist = app / "Info.plist"
+    info = plistlib.loads(plist.read_bytes())
+    info["UIApplicationExitsOnSuspend"] = True
+    # iOS ignores UIApplicationExitsOnSuspend in an app with a scene manifest.
+    info.pop("UIApplicationSceneManifest", None)
+    plist.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+
+
 def main() -> None:
     args = sys.argv[1:]
     if args == ["--connected-iphone"]:
         print(connected_iphone())
+    elif len(args) == 2 and args[0] == "--exit-on-suspend":
+        exit_on_suspend(Path(args[1]))
     elif len(args) in (2, 3):
         version = args[2] if len(args) == 3 and args[2] else locked_frida_version()
         print(stage_gadget(Path(args[0]), args[1], version))

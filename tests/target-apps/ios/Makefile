@@ -98,6 +98,8 @@ ifeq ($(GADGET),1)
 # In the root of the app, where Gadget looks after Frameworks/: installd rejects files in Frameworks/ that are not code.
 	printf '{\n  "interaction": { "type": "listen", "address": "%s", "port": %s, "on_load": "resume" },\n  "code_signing": "%s"\n}\n' \
 		"$(GADGET_ADDRESS)" "$(GADGET_PORT)" "$(CODE_SIGNING)" > "$(APP_DST)/FridaGadget.config"
+# An app in the background would keep the port, so that the Gadget of the next one can't listen.
+	python3 "$(CURDIR)/stage_gadget.py" --exit-on-suspend "$(APP_DST)"
 # The app changed after Xcode signed it: sign the Gadget, and the app again with the exact identity and entitlements Xcode gave it.
 ifeq ($(PLATFORM),device)
 	cert_dir="$$(mktemp -d)" && trap 'rm -rf "$$cert_dir"' EXIT && \
@@ -118,6 +120,7 @@ endif
 
 install:
 ifeq ($(PLATFORM),simulator)
+	xcrun simctl terminate booted "$(APP_ID)" >/dev/null 2>&1 || true
 	xcrun simctl install booted "$(APP_DST)"
 else
 	xcrun devicectl device install app --device "$(or $(DEVICE_UDID),$(shell python3 "$(CURDIR)/stage_gadget.py" --connected-iphone))" "$(APP_DST)"
