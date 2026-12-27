@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import type { Device } from "frida";
+import type { BundleAgentOptions } from "../../src/host/bundler.js";
 import type { IsolatedRun as IsolatedRunType } from "../../src/host/isolated-run.js";
 import type { RunSummary, TestSuiteResult } from "../../src/host/protocol.js";
 import type { RunEvent } from "../../src/host/runner.js";
@@ -16,9 +17,12 @@ afterEach(() => {
   jest.dontMock("../../src/host/bundler.js");
 });
 
+type BundleAgent = (files: string[], options: BundleAgentOptions) => Promise<string>;
+
 function setup(files: string[]) {
   jest.resetModules();
-  jest.doMock("../../src/host/bundler.js", () => ({ bundleAgent: async ([file]: string[]) => file, getProjectRoot: () => process.cwd() }));
+  const bundleAgent = jest.fn<BundleAgent>(async ([file]) => file);
+  jest.doMock("../../src/host/bundler.js", () => ({ bundleAgent, getProjectRoot: () => process.cwd() }));
   const { IsolatedRun } = require("../../src/host/isolated-run.js") as { IsolatedRun: typeof IsolatedRunType };
 
   const alive = new Set<number>();
@@ -66,7 +70,7 @@ function setup(files: string[]) {
   });
   const run = () => isolated.run(timeLimit.signal, interruption.signal);
   const suites = (summary: RunSummary) => summary.testSuitesResults.map(({ name, testResult }) => [name, testResult?.failureReason]);
-  return { isolated, run, runTests, spawn, device, alive, events, timeLimit, interruption, suites };
+  return { isolated, run, runTests, bundleAgent, spawn, device, alive, events, timeLimit, interruption, suites };
 }
 
 const never = () => new Promise<never>(() => {});
@@ -79,6 +83,62 @@ describe("IsolatedRun", () => {
     expect(summary).not.toHaveProperty("aborted");
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(alive.size).toBe(0);
+  });
+
+  it("compiles only the next file while a file runs", async () => {
+    const { run, runTests, bundleAgent } = setup(["a.test.ts", "b.test.ts", "c.test.ts"]);
+    const runNow = runTests.getMockImplementation()!;
+    const compiled: string[][] = [];
+    runTests.mockImplementation(async (file) => {
+      compiled.push(bundleAgent.mock.calls.map(([[path]]) => path));
+      return await runNow(file);
+    });
+    expect((await run()).testSuitesResults.map(({ name }) => name)).toEqual(["suite of a.test.ts", "suite of b.test.ts", "suite of c.test.ts"]);
+    expect(compiled).toEqual([
+      ["a.test.ts", "b.test.ts"],
+      ["a.test.ts", "b.test.ts", "c.test.ts"],
+      ["a.test.ts", "b.test.ts", "c.test.ts"],
+    ]);
+  });
+
+  it("fails only the file that doesn't compile, and prints the output of the compiler when it is the turn of that file", async () => {
+    const { run, runTests, bundleAgent, suites } = setup(["a.test.ts", "b.test.ts", "c.test.ts"]);
+    const printed: string[] = [];
+    jest.spyOn(process.stderr, "write").mockImplementation((text) => printed.push(String(text)) > 0);
+    const runNow = runTests.getMockImplementation()!;
+    runTests.mockImplementation(async (file) => {
+      printed.push(`ran ${file}`);
+      return await runNow(file);
+    });
+    bundleAgent.mockImplementation(async ([file], { printCompilerOutput }) => {
+      if (file !== "b.test.ts") return file;
+      printCompilerOutput!("error in b");
+      throw new Error("frida-compile failed");
+    });
+    const summary = await run();
+    expect(summary).toMatchObject({ total: 3, passed: 2, failed: 1 });
+    expect(suites(summary).map(([name]) => name)).toEqual(["suite of a.test.ts", "b.test.ts", "suite of c.test.ts"]);
+    expect(printed.filter((text) => text !== "")).toEqual(["ran a.test.ts", "error in b", "ran c.test.ts"]);
+  });
+
+  it("waits for the file that still compiles when it is stopped", async () => {
+    const { isolated, run, runTests, bundleAgent, interruption } = setup(["a.test.ts", "b.test.ts"]);
+    let compiled = false;
+    bundleAgent.mockImplementation(async ([file]) => {
+      if (file === "b.test.ts") {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        compiled = true;
+      }
+      return file;
+    });
+    runTests.mockImplementationOnce(() => {
+      interruption.abort(new Error("Interrupted"));
+      return never();
+    });
+    await expect(run()).rejects.toThrow("Interrupted");
+    expect(compiled).toBe(false);
+    await isolated.stop();
+    expect(compiled).toBe(true);
   });
 
   it("goes on with the next file after one that didn't start", async () => {

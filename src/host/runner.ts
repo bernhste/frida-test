@@ -14,7 +14,7 @@ import type {
   TestResult,
   TestSuiteResult,
 } from "./protocol.js";
-import { isAgentMessage, isAgentMessageType, isRunSummary } from "./protocol.js";
+import { isAgentMessage, isAgentMessageBatch, isAgentMessageType, isRunSummary } from "./protocol.js";
 import { printTestSuiteResult } from "./reporter/console.js";
 import { addCounts, countSuites, didRun, leavesOf } from "./result-tree.js";
 import { RunTracker } from "./run-tracker.js";
@@ -504,7 +504,11 @@ export class TestRunner {
       return;
     }
 
-    const received: unknown = message.payload;
+    const payload: unknown = message.payload;
+    for (const received of isAgentMessageBatch(payload) ? payload.messages : [payload]) this.onAgentMessage(script, received);
+  }
+
+  private onAgentMessage(script: Script, received: unknown): void {
     if (!isAgentMessage(received)) {
       const type = typeof received === "object" && received !== null ? (received as { type?: unknown }).type : undefined;
       if (isAgentMessageType(type)) {

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { type Dirent, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -18,6 +18,7 @@ const JAVA_BRIDGE_PACKAGE = "frida-java-bridge";
 export interface BundleAgentOptions {
   keep?: boolean;
   allowImportsFrom?: string[];
+  printCompilerOutput?: (output: string) => void;
 }
 
 function findPackageRoot(startDir: string): string | undefined {
@@ -319,8 +320,33 @@ function showPathsFromCwd(output: string, workDir: string): string {
   );
 }
 
+interface CompilerResult {
+  output: string;
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  error?: Error;
+}
+
+function runCompiler(args: string[], cwd: string): Promise<CompilerResult> {
+  return new Promise((resolve) => {
+    execFile(process.execPath, args, { cwd, shell: false, maxBuffer: 64 * 1024 * 1024 }, (failure, stdout, stderr) => {
+      const code = failure === null ? 0 : failure.code;
+      resolve({
+        output: `${stdout}${stderr}`,
+        status: typeof code === "number" ? code : null,
+        signal: failure?.signal ?? null,
+        // Node names what went wrong itself, such as ENOENT, instead of an exit code.
+        ...(typeof code === "string" && { error: failure as Error }),
+      });
+    });
+  });
+}
+
+// Compiler messages go to stderr, so that they don't pollute --reporter ndjson or a bundle on stdout.
+const printToStderr = (output: string): void => void process.stderr.write(output);
+
 export async function bundleAgent(testSuitePaths: string[], options: BundleAgentOptions = {}): Promise<string> {
-  const { keep = false, allowImportsFrom = [] } = options;
+  const { keep = false, allowImportsFrom = [], printCompilerOutput = printToStderr } = options;
 
   if (testSuitePaths.length === 0) {
     throw new Error("bundleAgent requires at least one test suite path.");
@@ -367,26 +393,14 @@ export async function bundleAgent(testSuitePaths: string[], options: BundleAgent
         agentSource.replace(IMPORT_MARKER, () => importStatements(suiteFiles, setupFiles)),
         "utf8",
       );
-      // Pipe output to stderr so compiler messages don't pollute --reporter ndjson or stdout bundle output.
-      const result = spawnSync(process.execPath, [fridaCompileCli, entrypointPath, "-o", outfilePath], {
-        cwd: workDir,
-        shell: false,
-        stdio: ["inherit", "pipe", "pipe"],
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-      });
-      const output = escapeControlCharsExceptColors(showPathsFromCwd(`${result.stdout ?? ""}${result.stderr ?? ""}`, workDir));
+      const { output: rawOutput, status, signal, error } = await runCompiler([fridaCompileCli, entrypointPath, "-o", outfilePath], workDir);
+      const output = escapeControlCharsExceptColors(showPathsFromCwd(rawOutput, workDir));
       const print = () => {
-        if (output !== "") process.stderr.write(output.endsWith("\n") ? output : `${output}\n`);
+        if (output !== "") printCompilerOutput(output.endsWith("\n") ? output : `${output}\n`);
       };
-      if (result.error !== undefined || result.status !== 0) {
+      if (status !== 0) {
         print();
-        throw new Error(
-          describeCompileFailure({ entrypointPath, testSuitePaths, output, status: result.status, signal: result.signal, error: result.error }),
-          {
-            cause: result.error,
-          },
-        );
+        throw new Error(describeCompileFailure({ entrypointPath, testSuitePaths, output, status, signal, error }), { cause: error });
       }
       const bundle = await readFile(outfilePath, "utf8");
       return { bundle, files: filesNamedInBundle(bundle, workDir), print };

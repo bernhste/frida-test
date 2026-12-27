@@ -15,7 +15,7 @@ export class Interrupted extends Error {
   }
 }
 
-// frida-compile blocks the event loop, so a signal that ended it is only delivered once the loop has polled again.
+// Ctrl+C also ends frida-compile, and Node can report that before the signal that this process got.
 export async function letSignalsArrive(): Promise<void> {
   await nextTurn();
   await nextTurn();

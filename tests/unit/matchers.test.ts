@@ -391,15 +391,13 @@ describe("other matchers", () => {
 });
 
 describe("expect()", () => {
-  // What a compiler makes of an object literal with a spread for a target below ES2018.
-  it("has not, resolves and rejects as properties that nothing reads while it is created", () => {
+  it("can be negated twice, and gives matchers that work without it", () => {
     const matcher = createExpectMatcher(1);
-    for (const key of ["not", "resolves", "rejects"] as const) {
-      expect(Object.getOwnPropertyDescriptor(matcher, key)).toMatchObject({ enumerable: false, get: expect.any(Function) });
-    }
-    expect(Object.assign({}, matcher)).not.toHaveProperty("not");
     matcher.not.toBe(2);
     matcher.not.not.toBe(1);
+    const { toBe } = matcher;
+    toBe(1);
+    expect(() => toBe(2)).toThrow("Expected 1 to be 2");
   });
 });
 

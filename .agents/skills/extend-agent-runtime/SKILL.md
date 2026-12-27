@@ -21,8 +21,8 @@ description: >-
 
 1. **[matchers.ts](../../../src/agent-runtime/matchers.ts)**:
    - Add the method signature to `Assertions<T>`.
-   - Implement it inside `createMatcher<T>(actual, negated)`.
-   - Use `check(condition, message)` and `${phrase}` (`"not to"` vs `"to"`) so `.not` negation works automatically.
+   - Implement it in the table `MATCHERS`, as `(actual, helpers) => (expected) => ...`: a matcher is only created when a test reads it, so that `expect()` stays cheap.
+   - Use the helpers `check(condition, message)` and `${phrase}` (`"not to"` vs `"to"`) so `.not` negation works automatically, and `compare(condition, message, comparison)` if a failure should show a diff.
    - Validate operand types up front (e.g., `assertIsNumber` or `isMock`) with `assert(...)`: precondition failures should throw unconditionally regardless of `negated`.
 2. **[modifiers.ts](../../../src/agent-runtime/modifiers.ts)**:
    - `Promisify<Assertions<T>>` automatically exposes new `Assertions<T>` methods on `.resolves` and `.rejects`.

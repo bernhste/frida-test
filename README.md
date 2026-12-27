@@ -76,5 +76,6 @@ Run `frida-test --help` for all options. For a large suite, `--reporter failures
 
 To let a coding agent write and run the tests, give it the [skill for users of `frida-test`](./skills/README.md).
 
-> [!TIP]
-> `frida-test` tests itself. For examples of every feature, have a look at the `*.test.ts` files in the [tests folder](./tests/).
+## Thanks
+
+Thanks to [Redguard](https://www.redguard.ch/en/) and [OWASP Mobile Application Security (MAS)](https://mas.owasp.org/) for supporting the development of `frida-test`.

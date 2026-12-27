@@ -456,71 +456,116 @@ function describeErrorMatch(errorMatch: ErrorMatch): string {
   return `an instance of ${errorMatch.name}`;
 }
 
-export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
-  // Messages are built only on failure: formatting a value can be slow or hit a hostile Proxy or getter.
-  const check = (condition: boolean, message: () => string): void => {
-    if (negated ? condition : !condition) throw new AssertionError(message());
-  };
-  const compare = (condition: boolean, message: () => string, comparison?: () => Comparison): void => {
-    if (negated ? condition : !condition) throw new AssertionError(message(), negated ? undefined : comparison?.());
-  };
-  // Deep comparisons read properties and prototypes, which a revoked Proxy or a getter can make throw.
-  const compute = <R>(matcher: string, test: () => R): R => {
-    try {
-      return test();
-    } catch (error) {
-      throw new AssertionError(`${matcher}() could not compare the values: ${describeThrown(error)}`);
-    }
-  };
-  const phrase = negated ? "not to" : "to";
+interface Helpers {
+  check(condition: boolean, message: () => string): void;
+  compare(condition: boolean, message: () => string, comparison?: () => Comparison): void;
+  phrase: string;
+}
 
+function createHelpers(negated: boolean): Helpers {
   return {
-    toBe: (expected) =>
+    // Messages are built only on failure: formatting a value can be slow or hit a hostile Proxy or getter.
+    check: (condition, message) => {
+      if (negated ? condition : !condition) throw new AssertionError(message());
+    },
+    compare: (condition, message, comparison) => {
+      if (negated ? condition : !condition) throw new AssertionError(message(), negated ? undefined : comparison?.());
+    },
+    phrase: negated ? "not to" : "to",
+  };
+}
+
+const HELPERS = createHelpers(false);
+const NEGATED_HELPERS = createHelpers(true);
+
+// Deep comparisons read properties and prototypes, which a revoked Proxy or a getter can make throw.
+function compute<R>(matcher: string, test: () => R): R {
+  try {
+    return test();
+  } catch (error) {
+    throw new AssertionError(`${matcher}() could not compare the values: ${describeThrown(error)}`);
+  }
+}
+
+const MATCHERS: { [K in keyof Assertions<any>]: (actual: any, helpers: Helpers) => Assertions<any>[K] } = {
+  toBe:
+    (actual, { compare, phrase }) =>
+    (expected) =>
       compare(
         Object.is(actual, expected),
         () => `Expected ${formatValue(actual)} ${phrase} be ${formatValue(expected)}`,
         () => ({ matcher: "toBe", expected, actual }),
       ),
 
-    toEqual: (expected) =>
+  toEqual:
+    (actual, { compare, phrase }) =>
+    (expected) =>
       compare(
         compute("toEqual", () => deepEqual(actual, expected)),
         () => `Expected ${looseValue(actual)} ${phrase} equal ${looseValue(expected)}`,
         () => ({ matcher: "toEqual", expected, actual, ignoresUndefinedProperties: true }),
       ),
 
-    toBeTruthy: () => check(Boolean(actual), () => `Expected ${formatValue(actual)} ${phrase} be truthy`),
-    toBeFalsy: () => check(!actual, () => `Expected ${formatValue(actual)} ${phrase} be falsy`),
-    toBeNull: () => check(actual === null, () => `Expected ${formatValue(actual)} ${phrase} be null`),
-    toBeDefined: () => check(actual !== undefined, () => `Expected ${formatValue(actual)} ${phrase} be defined`),
-    toBeUndefined: () => check(actual === undefined, () => `Expected ${formatValue(actual)} ${phrase} be undefined`),
-    toBeNaN: () => check(typeof actual === "number" && Number.isNaN(actual), () => `Expected ${formatValue(actual)} ${phrase} be NaN`),
+  toBeTruthy:
+    (actual, { check, phrase }) =>
+    () =>
+      check(Boolean(actual), () => `Expected ${formatValue(actual)} ${phrase} be truthy`),
+  toBeFalsy:
+    (actual, { check, phrase }) =>
+    () =>
+      check(!actual, () => `Expected ${formatValue(actual)} ${phrase} be falsy`),
+  toBeNull:
+    (actual, { check, phrase }) =>
+    () =>
+      check(actual === null, () => `Expected ${formatValue(actual)} ${phrase} be null`),
+  toBeDefined:
+    (actual, { check, phrase }) =>
+    () =>
+      check(actual !== undefined, () => `Expected ${formatValue(actual)} ${phrase} be defined`),
+  toBeUndefined:
+    (actual, { check, phrase }) =>
+    () =>
+      check(actual === undefined, () => `Expected ${formatValue(actual)} ${phrase} be undefined`),
+  toBeNaN:
+    (actual, { check, phrase }) =>
+    () =>
+      check(typeof actual === "number" && Number.isNaN(actual), () => `Expected ${formatValue(actual)} ${phrase} be NaN`),
 
-    toBeGreaterThan: (expected) => {
+  toBeGreaterThan:
+    (actual, { check, phrase }) =>
+    (expected) => {
       assertIsNumber(actual, "actual");
       assertIsNumber(expected, "expected");
       check(actual > expected, () => `Expected ${actual} ${phrase} be greater than ${expected}`);
     },
 
-    toBeGreaterThanOrEqual: (expected) => {
+  toBeGreaterThanOrEqual:
+    (actual, { check, phrase }) =>
+    (expected) => {
       assertIsNumber(actual, "actual");
       assertIsNumber(expected, "expected");
       check(actual >= expected, () => `Expected ${actual} ${phrase} be greater than or equal to ${expected}`);
     },
 
-    toBeLessThan: (expected) => {
+  toBeLessThan:
+    (actual, { check, phrase }) =>
+    (expected) => {
       assertIsNumber(actual, "actual");
       assertIsNumber(expected, "expected");
       check(actual < expected, () => `Expected ${actual} ${phrase} be less than ${expected}`);
     },
 
-    toBeLessThanOrEqual: (expected) => {
+  toBeLessThanOrEqual:
+    (actual, { check, phrase }) =>
+    (expected) => {
       assertIsNumber(actual, "actual");
       assertIsNumber(expected, "expected");
       check(actual <= expected, () => `Expected ${actual} ${phrase} be less than or equal to ${expected}`);
     },
 
-    toBeCloseTo: (expected, numDigits = 2) => {
+  toBeCloseTo:
+    (actual, { check, phrase }) =>
+    (expected, numDigits = 2) => {
       assertIsNumber(actual, "actual");
       assertIsNumber(expected, "expected");
       // Infinity - Infinity is NaN.
@@ -528,18 +573,24 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       check(pass, () => `Expected ${actual} ${phrase} be close to ${expected} (within ${numDigits} digit(s))`);
     },
 
-    toBeInstanceOf: (expected) => {
+  toBeInstanceOf:
+    (actual, { check, phrase }) =>
+    (expected) => {
       assert(typeof expected === "function", "Expected a constructor");
       check(actual instanceof expected, () => `Expected ${describeCaught(actual)} ${phrase} be an instance of ${expected.name}`);
     },
 
-    toHaveLength: (expected) => {
+  toHaveLength:
+    (actual, { check, phrase }) =>
+    (expected) => {
       const length = (actual as { length?: unknown } | null | undefined)?.length;
       assertIsNumber(length, "actual.length");
       check(length === expected, () => `Expected ${describeCaught(actual)} ${phrase} have length ${formatValue(expected)} but got ${length}`);
     },
 
-    toMatch: (expected) => {
+  toMatch:
+    (actual, { compare, phrase }) =>
+    (expected) => {
       assert(typeof expected === "string" || expected instanceof RegExp, "Expected a string or RegExp to match against");
       if (typeof actual !== "string") throw new AssertionError(`toMatch() expects a string but received ${describeCaught(actual)}`);
       const text = actual as string;
@@ -551,7 +602,9 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       );
     },
 
-    toHaveProperty: (keyPath, ...valueArgs) => {
+  toHaveProperty:
+    (actual, { compare, phrase }) =>
+    (keyPath, ...valueArgs) => {
       const path = parseKeyPath(keyPath);
       assert(path.length > 0, "Expected a non-empty key path");
       const hasValueArg = valueArgs.length > 0;
@@ -571,7 +624,9 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       );
     },
 
-    toMatchObject: (expected) => {
+  toMatchObject:
+    (actual, { compare, phrase }) =>
+    (expected) => {
       assert(typeof actual === "object" && actual !== null, "Expected an object or array");
       compare(
         compute("toMatchObject", () => partialMatch(actual, expected)),
@@ -580,7 +635,9 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       );
     },
 
-    toContain: (expected) => {
+  toContain:
+    (actual, { check, phrase }) =>
+    (expected) => {
       assert(typeof actual === "string" || Array.isArray(actual) || actual instanceof Set, "Expected an array, Set, or string");
       const contains =
         typeof actual === "string"
@@ -591,14 +648,18 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       check(contains, () => `Expected ${formatValue(actual)} ${phrase} contain ${formatValue(expected)}`);
     },
 
-    toContainEqual: (expected) => {
+  toContainEqual:
+    (actual, { check, phrase }) =>
+    (expected) => {
       assert(Array.isArray(actual) || actual instanceof Set, "Expected an array or Set");
       const items = actual instanceof Set ? [...actual] : (actual as readonly unknown[]);
       const contains = compute("toContainEqual", () => items.some((item) => deepEqual(item, expected)));
       check(contains, () => `Expected ${looseValue(actual)} ${phrase} contain an item equal to ${looseValue(expected)}`);
     },
 
-    toThrow: (errorMatch) => {
+  toThrow:
+    (actual, { check, phrase }) =>
+    (errorMatch) => {
       assert(typeof actual === "function", "Expected a function");
       let caught: unknown;
       let threw = false;
@@ -628,18 +689,24 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       );
     },
 
-    toHaveBeenCalled: () => {
+  toHaveBeenCalled:
+    (actual, { check, phrase }) =>
+    () => {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       check((actual as Mock).mock.calls.length > 0, () => `Expected mock ${phrase} have been called`);
     },
 
-    toHaveBeenCalledTimes: (expected: number) => {
+  toHaveBeenCalledTimes:
+    (actual, { check, phrase }) =>
+    (expected: number) => {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       const count = (actual as Mock).mock.calls.length;
       check(count === expected, () => `Expected mock ${phrase} have been called ${expected} time(s) but it was called ${count} time(s)`);
     },
 
-    toHaveBeenCalledWith: (...expected: unknown[]) => {
+  toHaveBeenCalledWith:
+    (actual, { compare, phrase }) =>
+    (...expected: unknown[]) => {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       const calls = (actual as Mock).mock.calls;
       const match = compute("toHaveBeenCalledWith", () => calls.some((args) => sameArguments(args, expected)));
@@ -657,7 +724,9 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       );
     },
 
-    toHaveBeenLastCalledWith: (...expected: unknown[]) => {
+  toHaveBeenLastCalledWith:
+    (actual, { compare, phrase }) =>
+    (...expected: unknown[]) => {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       const calls = (actual as Mock).mock.calls;
       const last = calls[calls.length - 1];
@@ -670,7 +739,9 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
       );
     },
 
-    toHaveBeenNthCalledWith: (n: number, ...expected: unknown[]) => {
+  toHaveBeenNthCalledWith:
+    (actual, { compare, phrase }) =>
+    (n: number, ...expected: unknown[]) => {
       assert(isMock(actual), "Expected a mock function created with fn() or spyOn()");
       assert(Number.isInteger(n) && n >= 1, "Expected the call index to be a positive integer");
       const calls = (actual as Mock).mock.calls;
@@ -683,5 +754,24 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
         call !== undefined ? () => ({ matcher: "toHaveBeenNthCalledWith", expected, actual: call, ignoresUndefinedProperties: true }) : undefined,
       );
     },
-  };
+};
+
+// Creates a matcher when it is read: a test can call expect() many thousand times, and uses one matcher each time.
+export class Expectation {
+  constructor(
+    readonly actual: unknown,
+    readonly negated: boolean,
+  ) {}
+}
+
+for (const name of Object.keys(MATCHERS) as (keyof typeof MATCHERS)[]) {
+  Object.defineProperty(Expectation.prototype, name, {
+    get(this: Expectation) {
+      return MATCHERS[name](this.actual, this.negated ? NEGATED_HELPERS : HELPERS);
+    },
+  });
+}
+
+export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
+  return new Expectation(actual, negated) as unknown as Assertions<T>;
 }

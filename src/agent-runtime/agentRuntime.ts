@@ -1,5 +1,5 @@
 /// <reference types="frida-gum" />
-import type { AgentMessage, RunOptions, RunSummary } from "frida-test/protocol.js";
+import type { AgentMessage, AgentMessageBatch, RunOptions, RunSummary } from "frida-test/protocol.js";
 import "./javaBridgeWorkarounds.js";
 import "./globals.js";
 import { Java as javaBridge } from "./javaBridge.js";
@@ -10,8 +10,19 @@ declare const console: { warn(message: string): void };
 
 /// IMPORT TESTS SUITES ///
 
+let unsent: AgentMessage[] = [];
+
+function sendAll(): void {
+  const messages = unsent;
+  unsent = [];
+  if (messages.length > 0) send(messages.length === 1 ? messages[0] : ({ type: "batch", messages } satisfies AgentMessageBatch));
+}
+
+// On a network, a small message can wait until the one before it has arrived. So a result goes out together with the start
+// of the next step, right after it: that is what the agent waits for.
 function emit(message: AgentMessage): void {
-  send(message);
+  unsent.push(message);
+  if (message.type === "step-started") sendAll();
 }
 
 const APP_READY_LIMIT_MS = 10_000;
@@ -43,8 +54,8 @@ let running: Promise<RunSummary> | null = null;
 
 async function run(verbose: boolean, options: RunOptions): Promise<RunSummary> {
   if (options.waitForApp === true) await appIsReady();
-  const summary = await runTests(registry, emit, verbose, options);
-  emit({ type: "run-finished" });
+  const summary = await runTests(registry, emit, verbose, options).finally(sendAll);
+  send({ type: "run-finished" } satisfies AgentMessage);
   return summary;
 }
 
@@ -59,4 +70,4 @@ rpc.exports = {
   },
 };
 
-emit({ type: "agent-ready" });
+send({ type: "agent-ready" } satisfies AgentMessage);

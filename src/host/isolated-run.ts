@@ -25,20 +25,27 @@ export interface IsolatedRunOptions {
   waitBeforeTests: (signal: AbortSignal) => Promise<void>;
 }
 
+interface Compilation {
+  suitePath: string;
+  bundle: Promise<string>;
+  output: string[];
+}
+
 // Runs each test file in a target of its own, which is killed afterwards.
 export class IsolatedRun {
   private current?: TestRunner;
+  private compilation?: Compilation;
   private running: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: IsolatedRunOptions) {}
 
   run(timeLimit: AbortSignal, interruption: AbortSignal): Promise<RunSummary> {
     const run = this.runFiles(timeLimit, interruption);
-    this.running = run;
+    this.running = run.finally(() => this.compilation?.bundle).catch(() => {});
     return run;
   }
 
-  // An interrupted run still goes on: only once it is over, no target is left that it is spawning or killing.
+  // An interrupted run still goes on: only once it is over, nothing is left of a target that it spawns or kills, or of a file that it compiles.
   async stop(): Promise<void> {
     await settlesWithin(Promise.allSettled([this.disposeCurrent(), this.running]), STOP_TIMEOUT_MS);
   }
@@ -68,19 +75,33 @@ export class IsolatedRun {
   }
 
   private async runFile(name: string, suitePath: string, timeLimit: AbortSignal, interruption: AbortSignal): Promise<RunSummary> {
-    const { device, target: targetDef, spawn, bundle: bundleOptions, runner: runnerOptions, verbose, limitStart, waitBeforeTests } = this.options;
+    const { device, target: targetDef, spawn, testSuitePaths, runner: runnerOptions, verbose, limitStart, waitBeforeTests } = this.options;
     const signal = AbortSignal.any([timeLimit, interruption]);
     signal.throwIfAborted();
     logger.info(`Running ${name} in a fresh target process...`);
-    const bundle = await bundleAgent([suitePath], bundleOptions);
+    const compilation = this.compile(suitePath);
+    const bundle = await compilation.bundle.finally(() => compilation.output.forEach((text) => process.stderr.write(text)));
     const start = limitStart(signal);
     await letSignalsArrive();
+    signal.throwIfAborted();
+    const nextPath = testSuitePaths[testSuitePaths.indexOf(suitePath) + 1];
+    if (nextPath !== undefined) this.compile(nextPath);
     const target = await resolveTarget(device, targetDef, spawn, start);
     const runner = new TestRunner(device, target, bundle, verbose, runnerOptions);
     this.current = runner;
     await runner.initialize(bundle, start);
     await waitBeforeTests(signal);
     return await untilAborted(runner.runTests(timeLimit), interruption);
+  }
+
+  // A file compiles while the one before it runs. What the compiler says about it is printed when it is its turn.
+  private compile(suitePath: string): Compilation {
+    if (this.compilation?.suitePath === suitePath) return this.compilation;
+    const output: string[] = [];
+    const bundle = bundleAgent([suitePath], { ...this.options.bundle, printCompilerOutput: (text) => output.push(text) });
+    bundle.catch(() => {});
+    this.compilation = { suitePath, bundle, output };
+    return this.compilation;
   }
 
   private report(name: string, { testSuitesResults: [suite] }: RunSummary): void {

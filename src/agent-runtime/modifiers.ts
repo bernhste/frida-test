@@ -1,4 +1,4 @@
-import { createMatcher, describeCaught, matchesThrown, type Assertions, type ErrorMatch } from "./matchers.js";
+import { createMatcher, describeCaught, Expectation, matchesThrown, type Assertions, type ErrorMatch } from "./matchers.js";
 import { trackAssertion } from "./openAssertions.js";
 
 export interface Matchers<T> extends Assertions<T> {
@@ -91,11 +91,18 @@ export function createRejectsMatcher<T>(awaited: unknown, negated = false): Asyn
   return createAsyncMatcher<T>(awaited, "rejects", negated);
 }
 
+class ModifiableExpectation extends Expectation {
+  get not(): ModifiableExpectation {
+    return new ModifiableExpectation(this.actual, !this.negated);
+  }
+  get resolves(): AsyncMatcher<unknown> {
+    return createResolvesMatcher(this.actual, this.negated);
+  }
+  get rejects(): AsyncMatcher<unknown> {
+    return createRejectsMatcher(this.actual, this.negated);
+  }
+}
+
 export function createExpectMatcher<T>(actual: T, negated = false): Matchers<T> {
-  // Not as getters next to a spread: for a target below ES2018 that becomes Object.assign(), which calls them without end.
-  return Object.defineProperties(createMatcher(actual, negated), {
-    not: { get: () => createExpectMatcher(actual, !negated) },
-    resolves: { get: () => createResolvesMatcher(actual, negated) },
-    rejects: { get: () => createRejectsMatcher(actual, negated) },
-  }) as Matchers<T>;
+  return new ModifiableExpectation(actual, negated) as unknown as Matchers<T>;
 }

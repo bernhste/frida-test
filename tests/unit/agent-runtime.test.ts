@@ -4,16 +4,22 @@ import type { RunOptions, RunSummary } from "../../src/host/protocol.js";
 
 interface Gum {
   rpc: { exports: Record<string, unknown> };
-  send: (message: { type: string }) => void;
+  send: (message: { type: string; messages?: { type: string }[] }) => void;
 }
 
 let messages: string[];
+let sent: string[];
 const gum = globalThis as unknown as Gum;
 
 beforeEach(() => {
   jest.resetModules();
   messages = [];
-  gum.send = ({ type }) => void messages.push(type);
+  sent = [];
+  gum.send = (message) => {
+    const types = (message.type === "batch" ? message.messages! : [message]).map(({ type }) => type);
+    messages.push(...types);
+    sent.push(types.join(" "));
+  };
   gum.rpc = { exports: {} };
 });
 afterEach(() => {
@@ -33,6 +39,40 @@ it("keeps the exports that the test files set while they load, next to runTests,
   await loadAgent();
   expect(gum.rpc.exports).toEqual({ add, runTests: expect.any(Function) });
   expect(messages).toEqual(["agent-ready"]);
+});
+
+it("sends a result together with the start of the next step, as each small message costs time on a network", async () => {
+  const runTests = await loadAgent();
+  const agent = await import("../../src/agent-runtime/registry.js");
+  agent.describe("suite", () => {
+    agent.it("a", () => {});
+    agent.it("b", () => {});
+  });
+  await runTests({});
+  expect(sent).toEqual([
+    "agent-ready",
+    "run-started test-suite-started step-started",
+    "test-finished step-started",
+    "test-finished test-suite-finished",
+    "run-finished",
+  ]);
+});
+
+it("goes on after a message that can't be sent", async () => {
+  const runTests = await loadAgent();
+  const agent = await import("../../src/agent-runtime/registry.js");
+  for (const name of ["a", "b", "c"]) agent.it(name, () => {});
+  const { send } = gum;
+  gum.send = (message) => {
+    if (sent.length === 2) {
+      sent.push("failed");
+      throw new Error("can't be serialized");
+    }
+    send(message);
+  };
+  const { testSuitesResults } = await runTests({});
+  expect(testSuitesResults.map(({ status }) => status)).toEqual(["passed", "failed", "passed"]);
+  expect(sent.slice(3)).toEqual(["test-suite-finished test-suite-started step-started", "test-finished test-suite-finished", "run-finished"]);
 });
 
 it("waits for a callback of Java.perform() before it collects the tests", async () => {

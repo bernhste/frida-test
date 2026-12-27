@@ -3,19 +3,23 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
-interface SpawnResult {
+interface CompilerResult {
   status: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
   error?: Error;
 }
-const ok: SpawnResult = { status: 0, signal: null, stdout: "", stderr: "" };
+interface CompilerOptions {
+  cwd: string;
+  shell?: boolean;
+}
+const ok: CompilerResult = { status: 0, signal: null, stdout: "", stderr: "" };
 
 // The lines of the bundle that name the files in it, as frida-compile writes them.
 let embedded: (entrypointSource: string) => string[] = () => [];
 
-const spawnSync = jest.fn((_cmd: string, args: string[], _options: { cwd: string; shell?: boolean }): SpawnResult => {
+const fridaCompile = jest.fn((_cmd: string, args: string[], _options: CompilerOptions): CompilerResult => {
   const { readFileSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
   const entrypoint = args[args.length - 3]; // [..., entrypoint, "-o", outfile]
   const lines = [`// bundle of ${entrypoint}`, ...embedded(readFileSync(entrypoint, "utf8")), "// agentRuntime.ts"];
@@ -23,7 +27,15 @@ const spawnSync = jest.fn((_cmd: string, args: string[], _options: { cwd: string
   return ok;
 });
 
-jest.mock("node:child_process", () => ({ spawnSync }));
+type OnExit = (failure: Error | null, stdout: string, stderr: string) => void;
+
+jest.mock("node:child_process", () => ({
+  execFile: (cmd: string, args: string[], options: CompilerOptions, onExit: OnExit) => {
+    const { status, signal, stdout, stderr, error } = fridaCompile(cmd, args, options);
+    const failure = status === 0 ? null : (error ?? Object.assign(new Error("Command failed"), { code: status, signal }));
+    setImmediate(() => onExit(failure, stdout, stderr));
+  },
+}));
 
 const { bundleAgent, describeCompileFailure } = require("../../src/host/bundler.js") as typeof import("../../src/host/bundler.js");
 
@@ -37,7 +49,7 @@ async function writeFixture(name: string, body: string): Promise<string> {
   return p;
 }
 
-const workDirOf = (call = 0) => spawnSync.mock.calls[call][2].cwd;
+const workDirOf = (call = 0) => fridaCompile.mock.calls[call][2].cwd;
 const entrypointImports = async () =>
   (await readFile(join(workDirOf(), "agentRuntime.ts"), "utf8"))
     .split("\n")
@@ -50,7 +62,7 @@ beforeEach(async () => {
   await writeFile(join(root, "package.json"), JSON.stringify({ name: "fixture-project" }), "utf8");
   originalCwd = process.cwd();
   process.chdir(root);
-  spawnSync.mockClear();
+  fridaCompile.mockClear();
   embedded = () => [];
 });
 
@@ -69,7 +81,7 @@ describe("bundleAgent", () => {
 
     const first = await bundleAgent([suite]);
     const second = await bundleAgent([suite]);
-    expect(spawnSync).toHaveBeenCalledTimes(2);
+    expect(fridaCompile).toHaveBeenCalledTimes(2);
     expect(first).toMatch(/^\/\/ bundle of .*agentRuntime\.ts/);
     expect(second).not.toBe(first);
   });
@@ -79,7 +91,7 @@ describe("bundleAgent", () => {
     await writeFixture("node_modules/.bin/frida-compile", "#!/bin/sh\nexit 99\n");
     await bundleAgent([await writeFixture("a.test.ts", "// v1")]);
 
-    const [cmd, args, options] = spawnSync.mock.calls[0];
+    const [cmd, args, options] = fridaCompile.mock.calls[0];
     expect(cmd).toBe(process.execPath);
     expect(args[0]).toMatch(/[\\/]frida-compile[\\/]dist[\\/]cli\.js$/);
     expect(args[0].startsWith(root)).toBe(false);
@@ -89,7 +101,7 @@ describe("bundleAgent", () => {
   it("imports the suites into the entrypoint by their absolute paths, with the extension that tells a.test.ts from a.test.tsx", async () => {
     const suite = await writeFixture("a.test.ts", "// v1");
     await bundleAgent([suite], { keep: true });
-    const [, args] = spawnSync.mock.calls[0];
+    const [, args] = fridaCompile.mock.calls[0];
     expect(await readFile(args[args.length - 3], "utf8")).toContain(
       `import * as suite0 from ${JSON.stringify(join(root, "a.test.ts").replace(/\\/g, "/"))};`,
     );
@@ -100,7 +112,7 @@ describe("bundleAgent", () => {
     const suites = [await writeFixture("a.test.ts", "// a"), await writeFixture("b.test.ts", "// b")];
     await bundleAgent(suites, { keep: true });
 
-    const workDir = spawnSync.mock.calls[0][2].cwd;
+    const workDir = fridaCompile.mock.calls[0][2].cwd;
     expect(await readFile(join(workDir, "agentRuntime.ts"), "utf8")).toContain("export const suites: unknown[] = [suite0, suite1];");
     expect(JSON.parse(await readFile(join(workDir, "package.json"), "utf8"))).toEqual({ type: "module" });
   });
@@ -179,7 +191,7 @@ describe("bundleAgent", () => {
       await writeFixture("package.json", JSON.stringify({ sideEffects }));
       embedded = () => ["// ../../tests/helper.ts"];
       await bundleAgent(await suites(), { keep: true });
-      expect(spawnSync).toHaveBeenCalledTimes(1);
+      expect(fridaCompile).toHaveBeenCalledTimes(1);
       expect((await entrypointImports()).join()).not.toContain("setup0");
     });
   });
@@ -213,7 +225,7 @@ describe("bundleAgent", () => {
     await mkdir(join(root, "a$&b$$c$'d"));
     const suite = await writeFixture("a$&b$$c$'d/a.test.ts", "// v1");
     await bundleAgent([suite], { keep: true });
-    const [, args] = spawnSync.mock.calls[0];
+    const [, args] = fridaCompile.mock.calls[0];
     expect(await readFile(args[args.length - 3], "utf8")).toContain(`from ${JSON.stringify(join(root, "a$&b$$c$'d", "a.test.ts"))};\n`);
   });
 
@@ -221,7 +233,7 @@ describe("bundleAgent", () => {
     const suite = await writeFixture("a.test.ts", "// v1");
     await bundleAgent([suite], { keep: true });
 
-    const workDir = spawnSync.mock.calls[0][2].cwd;
+    const workDir = fridaCompile.mock.calls[0][2].cwd;
     const runtimeFiles = (await readdir(workDir)).filter((name) => name.endsWith(".ts"));
     expect(runtimeFiles).toEqual(expect.arrayContaining(["agentRuntime.ts", "globals.d.ts", "matchers.ts", "registry.ts"]));
     for (const name of runtimeFiles) {
@@ -234,7 +246,7 @@ describe("bundleAgent", () => {
     await writeFixture("tsconfig.json", "{}");
     await bundleAgent([await writeFixture("a.test.ts", "// v1")], { keep: true });
 
-    const config = JSON.parse(await readFile(join(spawnSync.mock.calls[0][2].cwd, "tsconfig.json"), "utf8")) as Record<string, unknown>;
+    const config = JSON.parse(await readFile(join(fridaCompile.mock.calls[0][2].cwd, "tsconfig.json"), "utf8")) as Record<string, unknown>;
     expect(config).toEqual({
       extends: join(root, "tsconfig.json"),
       compilerOptions: {
@@ -285,7 +297,7 @@ describe("bundleAgent", () => {
       await symlink(outside, join(root, ".frida-test-cache"), "dir");
       await expect(bundleAgent([await writeFixture("a.test.ts", "// v1")])).rejects.toThrow(/is a symbolic link or not a directory/);
       expect(await readdir(outside)).toEqual([]);
-      expect(spawnSync).not.toHaveBeenCalled();
+      expect(fridaCompile).not.toHaveBeenCalled();
     });
 
     it("does not write its .gitignore through a symbolic link", async () => {
@@ -359,7 +371,7 @@ describe("bundleAgent", () => {
       });
 
       it("refuses a bundle that doesn't name its files", async () => {
-        spawnSync.mockImplementationOnce((_cmd, args) => {
+        fridaCompile.mockImplementationOnce((_cmd, args) => {
           (require("node:fs") as typeof import("node:fs")).writeFileSync(args[args.length - 1], "minified()");
           return ok;
         });
@@ -371,7 +383,7 @@ describe("bundleAgent", () => {
       await writeFixture("lib/p.hexpat", "");
       await symlink(join(outside, "victim"), join(root, "lib", "p.hexpat.d.ts"));
       await expect(bundleAgent([await writeFixture("a.test.ts", "// v1")])).rejects.toThrow(/p\.hexpat\.d\.ts" is a symbolic link that leads out/);
-      expect(spawnSync).not.toHaveBeenCalled();
+      expect(fridaCompile).not.toHaveBeenCalled();
     });
   });
 
@@ -384,7 +396,7 @@ describe("bundleAgent", () => {
     afterEach(() => stderr.mockRestore());
 
     it("prints frida-compile's output to stderr, also when it succeeds", async () => {
-      spawnSync.mockImplementationOnce((cmd, args, options) => ({ ...spawnSync.getMockImplementation()!(cmd, args, options), stdout: "note" }));
+      fridaCompile.mockImplementationOnce((cmd, args, options) => ({ ...fridaCompile.getMockImplementation()!(cmd, args, options), stdout: "note" }));
       await bundleAgent([await writeFixture("a.test.ts", "// v1")]);
       expect(printed()).toBe("note\n");
     });
@@ -392,7 +404,7 @@ describe("bundleAgent", () => {
     it("escapes control characters of a test file in frida-compile's output, but keeps the compiler's colours", async () => {
       const stdout =
         "\u001b[36m\u001b[1ma.test.ts\u001b[22m\u001b[39m - \u001b[31m\u001b[1merror\u001b[22m\u001b[39m: '\u001b]0;title\u0007\u001b[2J\u001b[8m\u202e'\n";
-      spawnSync.mockImplementationOnce(() => ({ status: 1, signal: null, stdout, stderr: "" }));
+      fridaCompile.mockImplementationOnce(() => ({ status: 1, signal: null, stdout, stderr: "" }));
       await expect(bundleAgent([await writeFixture("a.test.ts", "x")])).rejects.toThrow(/exited with code 1/);
       expect(printed()).toBe(
         "\u001b[36m\u001b[1ma.test.ts\u001b[22m\u001b[39m - \u001b[31m\u001b[1merror\u001b[22m\u001b[39m: '\\u001b]0;title\\u0007\\u001b[2J\\u001b[8m\\u202e'\n",
@@ -404,21 +416,21 @@ describe("bundleAgent", () => {
       process.chdir(join(root, "tests"));
       const stdout =
         "../../tests/a.test.ts:1:22 - error TS2322: no\n\u001b[36m\u001b[1m../../b c.ts\u001b[22m\u001b[39m:\u001b[33m1\u001b[39m:\u001b[33m2\u001b[39m - error TS1: at 1:2 - x\n";
-      spawnSync.mockImplementationOnce(() => ({ status: 1, signal: null, stdout, stderr: "" }));
+      fridaCompile.mockImplementationOnce(() => ({ status: 1, signal: null, stdout, stderr: "" }));
       await expect(bundleAgent([await writeFixture("tests/a.test.ts", "x")])).rejects.toThrow();
       expect(printed()).toBe(stdout.replace("../../tests/", "").replace("../../b c.ts", "../b c.ts"));
     });
 
     it("explains a Frida binding built without its compiler backend", async () => {
       const stderrOfCompile = "Error: Compiler backend disabled at build-time\n    at main (cli.js:1:1)\n";
-      spawnSync.mockImplementationOnce(() => ({ status: 1, signal: null, stdout: "", stderr: stderrOfCompile }));
+      fridaCompile.mockImplementationOnce(() => ({ status: 1, signal: null, stdout: "", stderr: stderrOfCompile }));
       const failure = bundleAgent([await writeFixture("a.test.ts", "// v1")]);
       await expect(failure).rejects.toThrow(/built without its compiler backend.*Go >= 1\.26/s);
       expect(printed()).toBe(stderrOfCompile);
     });
 
     it("says how it failed when the output has no known cause", async () => {
-      spawnSync.mockImplementationOnce(() => ({
+      fridaCompile.mockImplementationOnce(() => ({
         status: 2,
         signal: null,
         stdout: "a.test.ts(1,1): error TS2304: Cannot find name 'x'.\n",
@@ -432,7 +444,7 @@ describe("bundleAgent", () => {
 
     it("passes on why it could not be started", async () => {
       const error = Object.assign(new Error("spawn npx ENOENT"), { code: "ENOENT" });
-      spawnSync.mockImplementationOnce(() => ({ status: null, signal: null, stdout: "", stderr: "", error }));
+      fridaCompile.mockImplementationOnce(() => ({ status: null, signal: null, stdout: "", stderr: "", error }));
       const failure = bundleAgent([await writeFixture("a.test.ts", "// v1")]);
       await expect(failure).rejects.toThrow(/could not be started: spawn npx ENOENT \(it printed nothing\)$/);
       await expect(failure).rejects.toMatchObject({ cause: error });

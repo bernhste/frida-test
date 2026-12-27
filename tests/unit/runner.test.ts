@@ -627,6 +627,28 @@ describe("TestRunner", () => {
     await ended;
   });
 
+  it("handles the messages of a batch one after the other, and ignores only a malformed one", async () => {
+    const events: string[] = [];
+    const { runner, script, send } = setup({ options: { onEvent: (event) => void events.push(event.type) } });
+    await runner.initialize();
+    hangRunTests(script);
+    const ended = expect(runner.runTests()).rejects.toThrow("The run was ended before its tests were over");
+    send({
+      type: "batch",
+      messages: [
+        { type: "run-started", suites: [{ name: "s", tests: 1 }] },
+        { type: "test-suite-started", name: 5 },
+        { type: "test-suite-started", name: "s" },
+        { type: "step-started", suite: "s", path: ["s", "t"], step: "test", timeoutMs: 5 },
+      ],
+    });
+    expect(events).toEqual(["plan", "suite-start", "test-start"]);
+    expect(script.post.mock.calls).toEqual([[{ type: "step-ack" }]]);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Ignoring a malformed "test-suite-started" message'));
+    await runner.dispose();
+    await ended;
+  });
+
   describe("fridaTest.resume()", () => {
     it("resumes a paused spawned target once and acknowledges every request", async () => {
       const { runner, device, script, send } = setup({ wasSpawned: true, options: { pause: true } });

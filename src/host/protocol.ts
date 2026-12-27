@@ -57,6 +57,12 @@ export type AgentMessage =
   | { type: "resume-request" }
   | { type: "run-finished" };
 
+// Several messages that the agent sends as one.
+export interface AgentMessageBatch {
+  type: "batch";
+  messages: AgentMessage[];
+}
+
 const AGENT_MESSAGE_TYPES: Record<AgentMessage["type"], true> = {
   "agent-ready": true,
   "run-started": true,
@@ -159,6 +165,11 @@ export function isAgentMessage(value: unknown): value is AgentMessage {
     case "test-suite-finished":
       return isString(value.name) && isTestSuiteResult(value.result);
   }
+}
+
+// The messages of the batch are not checked.
+export function isAgentMessageBatch(value: unknown): value is { type: "batch"; messages: unknown[] } {
+  return isRecord(value) && value.type === "batch" && Array.isArray(value.messages);
 }
 
 export function isRunSummary(value: unknown): value is RunSummary {
