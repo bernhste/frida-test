@@ -17,6 +17,7 @@ const targetArgs = process.argv.slice(2);
 const WATCHDOG_GRACE_MS = 1000;
 // Well past the watchdog (300ms test timeout + grace) plus cleanup, well short of the 600s default -t.
 const RUN_TIMEOUT_MS = 120_000;
+const ATTACH_ATTEMPTS = 3;
 
 let cliOutput = "";
 
@@ -67,15 +68,24 @@ function runInterrupted(signal, args, { testPath = interruptedDir, when = /targe
 
 const targetPids = (output) => [...output.matchAll(/target pid (\d+)/g)].map((match) => match[1]);
 
-async function canAttach(attachOption, value) {
+async function isRunning(pid) {
   const spawnOption = targetArgs.findIndex((arg) => arg === "-f" || arg === "--file");
-  const target = [...targetArgs.toSpliced(spawnOption, 2), attachOption, value ?? targetArgs[spawnOption + 1]];
-  const { code } = await runCli([path.join(abortedRunDir, "survivor.test.ts")], { target });
-  return code === 0;
+  const target = [...targetArgs.toSpliced(spawnOption, 2), "-p", pid];
+  // Only these two outcomes tell whether the target runs: Frida's attach can also time out while it does.
+  for (let attempt = 0; attempt < ATTACH_ATTEMPTS; attempt++) {
+    const { code, output } = await runCli([path.join(abortedRunDir, "survivor.test.ts")], { target });
+    if (code === 0) return true;
+    if (/Unable to find process with pid/.test(output)) return false;
+  }
+  assert.fail(`can't tell whether process ${pid} runs: ${ATTACH_ATTEMPTS} attempts to attach to it failed`);
 }
 
-const isRunning = (pid) => canAttach("-p", pid);
-const isAppRunning = () => canAttach("-N");
+// By PID, as Android starts some apps again by itself, e.g. for a content provider or a broadcast.
+async function assertNoSpawnedTargetIsLeft(output, run) {
+  const spawned = [...output.matchAll(/Spawned .* \(pid (\d+)\)/g)].map((match) => match[1]);
+  assert.equal(spawned.length, output.match(/Spawning .*\.\.\./g)?.length ?? 0, `${run}: every spawn ended before frida-test did`);
+  for (const pid of spawned) assert.equal(await isRunning(pid), false, `${run}: the target ${pid} is gone`);
+}
 
 function findTest(report, name) {
   const visit = (node) => (node.name === name && !node.children ? node : (node.children ?? []).map(visit).find(Boolean));
@@ -171,9 +181,9 @@ const cases = [
         assert.equal(await isRunning(targetPids(output)[0]), false, `${delayMs} ms after the last test: the target is gone`);
       }
       for (const delayMs of [300, 600, 900, 1200]) {
-        const { code } = await runInterrupted("SIGINT", ["--isolate", "-v"], { when: /Running .* in a fresh target process/, delayMs });
+        const { code, output } = await runInterrupted("SIGINT", ["--isolate", "-v"], { when: /Running .* in a fresh target process/, delayMs });
         assert.equal(code, 130);
-        assert.equal(await isAppRunning(), false, `${delayMs} ms after the start: no target is left`);
+        await assertNoSpawnedTargetIsLeft(output, `${delayMs} ms after the start`);
       }
     },
   ],

@@ -46,13 +46,12 @@ env:
 
 jobs:
   # The target app is built into the cache; macOS runners are scarce, so a Linux job looks it up first and the build only
-  # runs when tests/target-apps/ios/, this workflow or a dependency (the frida version decides the Gadget) changed. Every job that saves or restores the app runs on an Avrea
-  # runner: there actions/cache uses Avrea's cache, which GitHub-hosted runners don't see.
+  # runs when tests/target-apps/ios/, this workflow or a dependency (the frida version decides the Gadget) changed.
   look-up-target-app-ios:
     name: Look up cached iOS target app
     # a branch of this repository is tested by its push; a pull request runs the jobs only when it comes from a fork
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: avrea-ubuntu-24.04-1-vcpu
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -82,7 +81,7 @@ jobs:
     needs: look-up-target-app-ios
     if: needs.look-up-target-app-ios.outputs.cache-hit != 'true'
     # Apple silicon: the app is arm64
-    runs-on: avrea-macos-26-8-vcpu
+    runs-on: macos-26
     # pinned, so an image update doesn't change the build: the macOS of the runner label and the Xcode of the build and
     # of the tests, whose simulator runtimes must match
     env:
@@ -113,7 +112,7 @@ jobs:
 
   test:
     name: iOS Simulator (${{ matrix.runtime }}, ${{ matrix.gadget == '1' && 'Gadget' || 'attached' }})
-    runs-on: avrea-macos-26-8-vcpu
+    runs-on: macos-26
     needs:
       - look-up-target-app-ios
       - build-target-app-ios
@@ -142,6 +141,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start booting the simulator
+        run: bash .github/scripts/ios/boot-simulator.sh --no-wait
+
       - name: Setup Node.js
         uses: ./.github/actions/setup-node
 
@@ -153,7 +155,7 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
 
-      - name: Boot simulator
+      - name: Wait for the simulator
         timeout-minutes: 15
         run: bash .github/scripts/ios/boot-simulator.sh
 
@@ -173,6 +175,9 @@ jobs:
       # after 600 s (its -t)
       - name: Run tests
         timeout-minutes: 15
+        env:
+          # the first use of a framework takes up to 14 s in a simulator that has just booted, the default limit is 5 s
+          FRIDA_TEST_TIMEOUT_FACTOR: "4"
         run: node scripts/devices.mjs test --local-simulator ${{ matrix.gadget == '0' && '--attach' || '' }} -- --runtime "${{ matrix.runtime }}" -o test-results.json
 
       - name: Summarize test results

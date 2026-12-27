@@ -187,18 +187,20 @@ export class TestRunner {
     session.detached.connect((reason, crash) => {
       if (this.session === session) this.onDetached(reason, crash);
     });
+    if (!this.target.wasSpawned) this.resumed = true;
     try {
       await this.loadScript(session, bundle, start);
 
-      if (!this.target.wasSpawned) {
-        this.resumed = true;
-      } else if (!this.options.pause) {
+      if (this.target.wasSpawned && !this.options.pause) {
         await start.run("Resuming the target", (cancellable) => this.resumeTarget(cancellable));
       }
 
       this.initialized = true;
     } catch (error) {
-      await this.closeSession(CLEANUP_TIMEOUT_MS);
+      // Detaching from a target that is still starting can crash it, or make Frida's next attach to it time out.
+      const canReload = this.fatalError !== undefined && this.script === undefined && !this.lost;
+      if (canReload) this.initialized = true;
+      else await this.closeSession(CLEANUP_TIMEOUT_MS);
       throw error;
     }
   }

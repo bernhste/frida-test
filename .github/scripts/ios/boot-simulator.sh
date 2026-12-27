@@ -17,6 +17,10 @@ fi
 
 echo "Booting simulator $udid"
 xcrun simctl boot "$udid" || true
+# e.g. to set up the job while it boots
+if [ "${1:-}" = "--no-wait" ]; then
+  exit 0
+fi
 xcrun simctl bootstatus "$udid" -b
 # bootstatus can return before SpringBoard is ready, stalling the first app launch for minutes; warm it up here.
 start=$SECONDS

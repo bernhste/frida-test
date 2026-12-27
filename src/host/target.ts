@@ -1,4 +1,5 @@
-import type { Device, SpawnOptions, Stdio } from "frida";
+import type { Cancellable, Device, SpawnOptions, Stdio } from "frida";
+import { logger } from "./logger.js";
 import { UNLIMITED_START, type StartGuard } from "./start-limit.js";
 
 export interface Target {
@@ -32,7 +33,13 @@ export async function resolveTarget(
     const file = targetDef.file.trim();
     if (!file) throw new Error("Target file/program must not be empty");
     const options = toSpawnOptions(spawn);
-    const pid = await start.run(`Spawning ${file}`, (cancellable) => device.spawn(file, options, cancellable), releaseSpawned);
+    const spawnTarget = async (cancellable?: Cancellable): Promise<number> => {
+      logger.info(`Spawning ${file}...`);
+      const pid = await device.spawn(file, options, cancellable);
+      logger.info(`Spawned ${file} (pid ${pid})`);
+      return pid;
+    };
+    const pid = await start.run(`Spawning ${file}`, spawnTarget, releaseSpawned);
     return { pid, wasSpawned: true };
   }
 

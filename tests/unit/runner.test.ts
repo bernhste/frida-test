@@ -390,7 +390,7 @@ describe("TestRunner", () => {
   });
 
   describe("an agent that throws while loading", () => {
-    it("initialize() rejects with the agent's error when it arrives during load, and cleans up", async () => {
+    it("initialize() rejects with the agent's error when it arrives during load, and stays attached to the paused target", async () => {
       const { runner, device, session, script, message } = setup({ wasSpawned: true });
       script.load.mockImplementationOnce(async () => message.emit(loadErrorMessage, null));
       script.exports.runTests.mockRejectedValue(missingRunTests());
@@ -399,9 +399,14 @@ describe("TestRunner", () => {
 
       expect(error.message).toBe(loadErrorStack);
       expect(script.unload).toHaveBeenCalled();
-      expect(session.detach).toHaveBeenCalled();
+      expect(session.detach).not.toHaveBeenCalled();
       expect(device.resume).not.toHaveBeenCalled();
-      expect(runner.isInitialized).toBe(false);
+      expect(runner.isInitialized).toBe(true);
+      expect((await rejection(runner.runTests())).message).toBe(loadErrorStack);
+
+      await runner.dispose();
+      expect(session.detach).toHaveBeenCalledTimes(1);
+      expect(device.resume).toHaveBeenCalledTimes(1);
     });
 
     it("runTests() rejects with the agent's error when it arrives after load but before the RPC fails", async () => {
@@ -443,17 +448,17 @@ describe("TestRunner", () => {
       await expect(runner.runTests()).resolves.toEqual(summary);
     });
 
-    it("initialize() can be retried with a fixed bundle after the agent threw while loading", async () => {
+    it("reload() runs a fixed bundle in the same session after the agent threw while loading", async () => {
       const { runner, device, session, script, message } = setup({ wasSpawned: true });
       script.load.mockImplementationOnce(async () => message.emit(loadErrorMessage, null));
       await expect(runner.initialize()).rejects.toThrow(loadErrorStack);
 
-      await runner.initialize("FIXED");
+      await runner.reload("FIXED");
 
+      expect(device.attach).toHaveBeenCalledTimes(1);
       expect(session.createScript).toHaveBeenLastCalledWith("FIXED", undefined, undefined);
-      expect(device.resume).toHaveBeenCalledTimes(1);
-      expect(runner.isInitialized).toBe(true);
       await expect(runner.runTests()).resolves.toEqual(summary);
+      expect(device.resume).toHaveBeenCalledTimes(1);
     });
 
     it("reload() rejects with the agent's error when it arrives during load, and runTests() keeps reporting it", async () => {
