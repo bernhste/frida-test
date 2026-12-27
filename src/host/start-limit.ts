@@ -25,6 +25,19 @@ export async function settlesWithin(promise: Promise<unknown>, ms: number): Prom
   }
 }
 
+export async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  promise.catch(() => {});
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = (): void => aborted.reject(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([promise, aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 // A small -t is meant for the tests: the start of a slow phone must not fail because of it.
 export function startLimitFor(timeoutSeconds: number): number {
   return timeoutSeconds === 0 ? 0 : Math.max(timeoutSeconds, MIN_START_LIMIT_S);

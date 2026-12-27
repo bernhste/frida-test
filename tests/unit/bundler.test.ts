@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 interface SpawnResult {
   status: number | null;
@@ -12,10 +12,14 @@ interface SpawnResult {
 }
 const ok: SpawnResult = { status: 0, signal: null, stdout: "", stderr: "" };
 
+// The lines of the bundle that name the files in it, as frida-compile writes them.
+let embedded: (entrypointSource: string) => string[] = () => [];
+
 const spawnSync = jest.fn((_cmd: string, args: string[], _options: { cwd: string; shell?: boolean }): SpawnResult => {
-  const { writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const { readFileSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
   const entrypoint = args[args.length - 3]; // [..., entrypoint, "-o", outfile]
-  writeFileSync(args[args.length - 1], `// bundle of ${entrypoint}\n`, "utf8");
+  const lines = [`// bundle of ${entrypoint}`, ...embedded(readFileSync(entrypoint, "utf8")), "// agentRuntime.ts"];
+  writeFileSync(args[args.length - 1], `${lines.join("\n")}\n`, "utf8");
   return ok;
 });
 
@@ -28,9 +32,17 @@ let originalCwd: string;
 
 async function writeFixture(name: string, body: string): Promise<string> {
   const p = join(root, name);
+  await mkdir(dirname(p), { recursive: true });
   await writeFile(p, body, "utf8");
   return p;
 }
+
+const workDirOf = (call = 0) => spawnSync.mock.calls[call][2].cwd;
+const entrypointImports = async () =>
+  (await readFile(join(workDirOf(), "agentRuntime.ts"), "utf8"))
+    .split("\n")
+    .filter((line) => /^import .*(?:file\d|suite\d|setup\d)/.test(line))
+    .map((line) => line.replace(`${root}/`, ""));
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "bundler-"));
@@ -39,6 +51,7 @@ beforeEach(async () => {
   originalCwd = process.cwd();
   process.chdir(root);
   spawnSync.mockClear();
+  embedded = () => [];
 });
 
 afterEach(async () => {
@@ -90,6 +103,110 @@ describe("bundleAgent", () => {
     const workDir = spawnSync.mock.calls[0][2].cwd;
     expect(await readFile(join(workDir, "agentRuntime.ts"), "utf8")).toContain("export const suites: unknown[] = [suite0, suite1];");
     expect(JSON.parse(await readFile(join(workDir, "package.json"), "utf8"))).toEqual({ type: "module" });
+  });
+
+  it("tells the agent before each test file which one it is, by the path of the source maps and by the one for people", async () => {
+    await bundleAgent([await writeFixture("sub/a.test.ts", ""), await writeFixture("b c.test.ts", "")], { keep: true });
+    expect(await entrypointImports()).toEqual([
+      'import "./file0.js";',
+      'import * as suite0 from "sub/a.test.ts";',
+      'import "./file1.js";',
+      'import * as suite1 from "b c.test.ts";',
+    ]);
+    expect(await readFile(join(workDirOf(), "file0.ts"), "utf8")).toContain('beginFile("../../sub/a.test.ts", "sub/a.test.ts");');
+    expect(await readFile(join(workDirOf(), "file1.ts"), "utf8")).toContain('beginFile("../../b c.test.ts", "b c.test.ts");');
+  });
+
+  describe("with files that are only imported to run them", () => {
+    const suites = async () => {
+      await writeFixture("tests/setup.ts", 'import "./deep.js";');
+      await writeFixture("tests/deep.ts", "");
+      await writeFixture("tests/patch.ts", "");
+      await writeFixture("tests/helper.ts", 'import "./patch.js"; export const value = 1;');
+      await writeFixture("tests/types.ts", 'import "./only-for-types.js"; export interface T {}');
+      await writeFixture("tests/only-for-types.ts", "");
+      await writeFixture("tests/off.ts", "");
+      const a = 'import { value } from "./helper.js"; import { T } from "./types.js"; import "./setup.js"; // import "./off.js";';
+      return [await writeFixture("tests/a.test.ts", a), await writeFixture("tests/b.test.ts", 'import "./setup.js";')];
+    };
+
+    it.each([[false], [[]], [["*.css"]]])("imports them before their suite when package.json has sideEffects: %j", async (sideEffects) => {
+      await writeFixture("package.json", JSON.stringify({ sideEffects }));
+      embedded = () => ["// ../../tests/helper.ts"];
+      await bundleAgent(await suites(), { keep: true });
+      expect(await entrypointImports()).toEqual([
+        'import "./file0.js";',
+        'import * as setup0_0 from "tests/patch.ts";',
+        'import * as setup0_1 from "tests/helper.ts";',
+        'import * as setup0_2 from "tests/deep.ts";',
+        'import * as setup0_3 from "tests/setup.ts";',
+        'import * as suite0 from "tests/a.test.ts";',
+        'import "./file1.js";',
+        'import * as suite1 from "tests/b.test.ts";',
+      ]);
+      expect(await readFile(join(workDirOf(), "agentRuntime.ts"), "utf8")).toContain("[setup0_0, setup0_1, setup0_2, setup0_3, suite0, suite1]");
+    });
+
+    it("finds those below a file that is only in the bundle since the last compile", async () => {
+      await writeFixture("package.json", JSON.stringify({ sideEffects: false }));
+      const suite = await writeFixture("a.test.ts", 'import "./setup.js";');
+      await writeFixture("setup.ts", 'import { value } from "./helper.js"; use(value);');
+      await writeFixture("helper.ts", 'import "./patch.js"; export const value = 1;');
+      await writeFixture("patch.ts", "");
+      embedded = (source) => (source.includes("setup.ts") ? ["// ../../helper.ts"] : []);
+      await bundleAgent([suite], { keep: true });
+      expect(await entrypointImports()).toEqual([
+        'import "./file0.js";',
+        'import * as setup0_0 from "patch.ts";',
+        'import * as setup0_1 from "helper.ts";',
+        'import * as setup0_2 from "setup.ts";',
+        'import * as suite0 from "a.test.ts";',
+      ]);
+    });
+
+    it("follows an import of names through a file that only passes them on", async () => {
+      await writeFixture("package.json", JSON.stringify({ sideEffects: false }));
+      const suite = await writeFixture("a.test.ts", 'import { value } from "./index.js"; use(value);');
+      await writeFixture("index.ts", 'export * from "./more.js"; export { value } from "./value.js";');
+      await writeFixture("more.ts", "");
+      await writeFixture("value.ts", "export const value = 1;");
+      embedded = () => ["// ../../value.ts"];
+      await bundleAgent([suite], { keep: true });
+      expect((await entrypointImports())[1]).toBe('import * as setup0_0 from "more.ts";');
+    });
+
+    it.each([[undefined], [true]])("leaves the order to the compiler when package.json has sideEffects: %j", async (sideEffects) => {
+      await writeFixture("package.json", JSON.stringify({ sideEffects }));
+      embedded = () => ["// ../../tests/helper.ts"];
+      await bundleAgent(await suites(), { keep: true });
+      expect(spawnSync).toHaveBeenCalledTimes(1);
+      expect((await entrypointImports()).join()).not.toContain("setup0");
+    });
+  });
+
+  describe("with frida-java-bridge", () => {
+    const install = async (dir: string) => {
+      await writeFixture(`${dir}node_modules/frida-java-bridge/package.json`, '{"name":"frida-java-bridge","main":"index.js"}');
+      return writeFixture(`${dir}node_modules/frida-java-bridge/index.js`, "");
+    };
+    const javaBridge = () => readFile(join(workDirOf(), "javaBridge.ts"), "utf8");
+
+    it("gives the runtime the copy that belongs to the file that imports it", async () => {
+      await install("");
+      const copy = await install("packages/b/");
+      await writeFixture("packages/b/src/java.ts", 'import Java from "frida-java-bridge"; export const activity = Java;');
+      await bundleAgent([await writeFixture("a.test.ts", 'import { activity } from "./packages/b/src/java.js";')], { keep: true });
+      expect(await javaBridge()).toBe(`// @ts-nocheck\nexport { default as Java } from ${JSON.stringify(copy)};\n`);
+    });
+
+    it.each(["", 'import type Java from "frida-java-bridge";', '// import Java from "frida-java-bridge";'])(
+      "leaves it out without an import: %s",
+      async (source) => {
+        await install("");
+        await bundleAgent([await writeFixture("a.test.ts", source)], { keep: true });
+        expect(await javaBridge()).toContain("Java: JavaBridge | undefined = undefined;");
+      },
+    );
   });
 
   it("imports a suite of a folder whose name is a replacement pattern of String.replace", async () => {
@@ -186,6 +303,76 @@ describe("bundleAgent", () => {
       await bundleAgent([await writeFixture("a.test.ts", "// v1")]);
       expect(await readdir(outside)).toEqual(["keep.txt"]);
     });
+
+    describe("and whose tests import files from outside", () => {
+      const suite = () => writeFixture("a.test.ts", "// v1");
+      const fromWorkDir = (file: string) => `../../${relative(root, file)}`;
+      let secret: string;
+      beforeEach(async () => {
+        secret = join(outside, "config.json");
+        await writeFile(secret, "{}");
+      });
+
+      it.each([
+        ["a script", (file: string) => `// ${file}`],
+        ["a style sheet", (file: string) => `/* ${file} */`],
+        ["an import with a query", (file: string) => `// ${file}?x#y`],
+      ])("refuses to use the bundle and names the file: %s", async (_what, line) => {
+        embedded = () => [line(fromWorkDir(secret))];
+        const failure = bundleAgent([await suite()], { keep: true });
+        await expect(failure).rejects.toThrow(`from outside the project, which would be copied to the target:\n  ${secret}\n`);
+        await expect(failure).rejects.toThrow(/--allow-imports-from <dir>/);
+        await expect(lstat(join(workDirOf(), "agentRuntime.bundle.js"))).rejects.toMatchObject({ code: "ENOENT" });
+      });
+
+      it("refuses a link of the project to a file outside, also in node_modules and when node_modules is one", async () => {
+        await rm(join(root, "node_modules"), { recursive: true });
+        await symlink(outside, join(root, "node_modules"), "dir");
+        await symlink(secret, join(root, "link.json"));
+        for (const name of ["link.json", "node_modules/config.json"]) {
+          embedded = () => [`// ../../${name}`];
+          await expect(bundleAgent([await suite()])).rejects.toThrow(secret);
+        }
+      });
+
+      it("refuses a file whose enum the compiler puts into the test without naming the file", async () => {
+        await writeFile(join(outside, "keys.ts"), "export const enum Key { A = 'x' }");
+        const source = `import { Key } from ${JSON.stringify(join(outside, "keys.js"))};`;
+        await expect(bundleAgent([await writeFixture("a.test.ts", source)])).rejects.toThrow(join(outside, "keys.ts"));
+      });
+
+      it("accepts them from a folder of allowImportsFrom, which has to exist", async () => {
+        embedded = () => [`// ${fromWorkDir(secret)}`];
+        expect(await bundleAgent([await suite()], { allowImportsFrom: [relative(root, outside)] })).toContain("config.json");
+        await expect(bundleAgent([await suite()], { allowImportsFrom: [join(outside, "nowhere")] })).rejects.toThrow(/nowhere" is not a folder/);
+      });
+
+      it("accepts the project, its workspace and the node_modules above it, and text that only looks like a path", async () => {
+        const inner = join(root, "work", "packages", "a");
+        const test = await writeFixture("work/packages/a/a.test.ts", "");
+        await writeFixture("work/packages/a/package.json", "{}");
+        await writeFixture("work/package.json", '{"workspaces":["packages/*"]}');
+        const files = [await writeFixture("work/shared/x.ts", ""), await writeFixture("node_modules/pkg/index.js", "")];
+        process.chdir(inner);
+        embedded = () => [...files.map((file) => `// ../../${relative(inner, file)}`), "// ../../../nowhere.json", "// a comment"];
+        await expect(bundleAgent([test])).resolves.toContain("shared/x.ts");
+      });
+
+      it("refuses a bundle that doesn't name its files", async () => {
+        spawnSync.mockImplementationOnce((_cmd, args) => {
+          (require("node:fs") as typeof import("node:fs")).writeFileSync(args[args.length - 1], "minified()");
+          return ok;
+        });
+        await expect(bundleAgent([await suite()])).rejects.toThrow(/Can't check which files are in the bundle/);
+      });
+    });
+
+    it("refuses a link where the compiler would write the declarations of a pattern file", async () => {
+      await writeFixture("lib/p.hexpat", "");
+      await symlink(join(outside, "victim"), join(root, "lib", "p.hexpat.d.ts"));
+      await expect(bundleAgent([await writeFixture("a.test.ts", "// v1")])).rejects.toThrow(/p\.hexpat\.d\.ts" is a symbolic link that leads out/);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
   });
 
   describe("when frida-compile fails", () => {
@@ -210,6 +397,16 @@ describe("bundleAgent", () => {
       expect(printed()).toBe(
         "\u001b[36m\u001b[1ma.test.ts\u001b[22m\u001b[39m - \u001b[31m\u001b[1merror\u001b[22m\u001b[39m: '\\u001b]0;title\\u0007\\u001b[2J\\u001b[8m\\u202e'\n",
       );
+    });
+
+    it("shows the paths of its messages from the current directory", async () => {
+      await mkdir(join(root, "tests"));
+      process.chdir(join(root, "tests"));
+      const stdout =
+        "../../tests/a.test.ts:1:22 - error TS2322: no\n\u001b[36m\u001b[1m../../b c.ts\u001b[22m\u001b[39m:\u001b[33m1\u001b[39m:\u001b[33m2\u001b[39m - error TS1: at 1:2 - x\n";
+      spawnSync.mockImplementationOnce(() => ({ status: 1, signal: null, stdout, stderr: "" }));
+      await expect(bundleAgent([await writeFixture("tests/a.test.ts", "x")])).rejects.toThrow();
+      expect(printed()).toBe(stdout.replace("../../tests/", "").replace("../../b c.ts", "../b c.ts"));
     });
 
     it("explains a Frida binding built without its compiler backend", async () => {
@@ -241,22 +438,6 @@ describe("bundleAgent", () => {
       await expect(failure).rejects.toMatchObject({ cause: error });
       expect(stderr).not.toHaveBeenCalled();
     });
-  });
-});
-
-describe("describeCompileFailure", () => {
-  const base = { entrypointPath: "/w/agentRuntime.ts", testSuitePaths: ["a.test.ts"], output: "", status: 1, signal: null };
-
-  it("names the signal that killed frida-compile", () => {
-    expect(describeCompileFailure({ ...base, status: null, signal: "SIGKILL", output: "x" })).toBe(
-      'frida-compile failed for entrypoint "/w/agentRuntime.ts" with suites [a.test.ts]: it was killed by SIGKILL (see its output above)',
-    );
-  });
-
-  it("recognises the missing compiler backend anywhere in the output", () => {
-    expect(describeCompileFailure({ ...base, output: "frida-compile\nError: Compiler backend disabled at build-time" })).toMatch(
-      /^frida-compile can't compile the test agent: the installed Frida binding .* without its compiler backend/,
-    );
   });
 });
 

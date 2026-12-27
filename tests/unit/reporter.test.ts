@@ -138,6 +138,15 @@ describe("printTestSuiteResult", () => {
     expect(errorOf(log)).toBe("    Error: boom");
   });
 
+  it("indents the errors that follow in a stack, but not the empty lines between them", () => {
+    printTestSuiteResult({
+      name: "s",
+      status: "failed",
+      testResult: { name: "t", status: "failed", durationMs: 1, error: { message: "own", stack: "Error: own\n    at f\n\nError: other\n    at g" } },
+    });
+    expect(errorOf(log)).toBe("    Error: own\n        at f\n\n    Error: other\n        at g");
+  });
+
   it("warns when a non-skipped suite has no results", () => {
     printTestSuiteResult({ name: "empty", status: "passed" });
     expect(strip(out(err))).toContain('No results for test suite "empty".');
@@ -221,6 +230,14 @@ describe("printSummary", () => {
     const text = strip(out(log));
     expect(text).toContain("Run aborted (crashed): the target detached (process-terminated)");
     expect(text).toContain("Tests:    1 passed, 3 failed (2 not run), 4 total");
+  });
+
+  it("never says that all tests passed when none ran", () => {
+    printSummary({ ...base, total: 2, passed: 0, skipped: 2 });
+    expect(strip(out(log))).toMatch(/\n SKIP {2}No test ran, 2 skipped\n$/);
+    log.mockClear();
+    printSummary({ ...base, total: 0, passed: 0, testSuitesResults: [] });
+    expect(strip(out(log))).toMatch(/\n FAIL {2}No test ran\n$/);
   });
 
   it("prints nothing about an abort for a run that was not aborted", () => {

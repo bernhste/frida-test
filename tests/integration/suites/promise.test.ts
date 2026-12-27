@@ -30,6 +30,39 @@ describe("Promise modifiers", () => {
     });
   });
 
+  describe("an assertion that fails and is left to the test", () => {
+    const failing = () => expect(new Promise((resolve) => setTimeout(() => resolve(1), 5))).resolves.toBe(2);
+    const ignore = () => {};
+
+    it("should not fail it when it is caught", async () => {
+      await failing().catch(ignore);
+      await failing().finally(ignore).catch(ignore);
+      try {
+        await failing();
+      } catch {}
+    });
+
+    it("should not fail it when it is awaited later", async () => {
+      const assertion = failing();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await expect(assertion).rejects.toThrow("Expected 1 to be 2");
+    });
+
+    it("should not fail it when it is given to a method of Promise, or returned by a function", async () => {
+      await Promise.all([failing(), failing()]).catch(ignore);
+      await Promise.race([failing()]).catch(ignore);
+      await Promise.allSettled([failing()]);
+      await (async () => failing())().catch(ignore);
+    });
+
+    it("should be an ordinary promise", async () => {
+      const assertion = expect(Promise.resolve(1)).resolves.toBe(1);
+      expect(assertion).toBeInstanceOf(Promise);
+      expect(assertion.then(ignore).constructor).toBe(Promise);
+      expect(await assertion).toBeUndefined();
+    });
+  });
+
   describe("without a matcher", () => {
     it("should fail at once and say that a matcher is missing", async () => {
       const never = new Promise(() => {});

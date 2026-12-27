@@ -73,6 +73,23 @@ describe("summarize-test-results.mjs", () => {
     expect(status).toBe(1);
   });
 
+  it("counts only the tests that failed with a suite, and lists its failed hooks", async () => {
+    const hook = { name: "afterAll hook", status: "failed", durationMs: 0, error: { message: "still connected" } };
+    const skipped = { ...passed("later"), status: "skipped" };
+    const inner = { name: "inner", status: "failed", durationMs: 0, children: [notRun("b", "db")] };
+    const db = {
+      name: "db",
+      status: "failed",
+      durationMs: 1,
+      error: { message: "no connection" },
+      children: [notRun("a", "db"), inner, skipped, hook],
+    };
+    const { summary } = await summarize(reportOf({ failed: 3, skipped: 1 }, suite(db)));
+    expect(summary).toContain("no connection\n2 test(s) of it failed with it");
+    expect(summary).toContain("still connected");
+    expect(summary).not.toContain("parent suite");
+  });
+
   it("shows the error of a nested describe()", async () => {
     const inner = { name: "inner", status: "failed", durationMs: 1, error: { message: "inner threw" }, children: [notRun("a", "inner")] };
     const report = reportOf({ passed: 1, failed: 1 }, suite({ name: "outer", status: "failed", children: [passed("ok"), inner] } as never));

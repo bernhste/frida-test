@@ -1,26 +1,24 @@
 import chalk from "chalk";
 import frida, { type Device } from "frida";
-import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { bundleAgent, type BundleAgentOptions } from "./bundler.js";
 import { CliError, parseCliOptions } from "./cli-options.js";
 import { collectTestSuitePaths } from "./collector.js";
 import { resolveDevice } from "./device.js";
 import { exitCodeFor } from "./exit-code.js";
-import { Interruption } from "./interruption.js";
+import { Interruption, letSignalsArrive } from "./interruption.js";
+import { IsolatedRun } from "./isolated-run.js";
 import { logger } from "./logger.js";
 import type { RunSummary } from "./protocol.js";
-import { printTestSuiteResult } from "./reporter/console.js";
 import { prepareReportPath, removeEarlierReport, writeRunSummaryJson } from "./reporter/json.js";
 import { printSuiteFailures } from "./reporter/failures.js";
 import { NdjsonReporter } from "./reporter/ndjson.js";
 import { printSummary } from "./reporter/summary.js";
-import { failedFileSummary, mergeRunSummaries } from "./run-summary.js";
 import { escapeControlChars } from "./sanitize.js";
 import { TestRunner, type TestRunnerOptions } from "./runner.js";
-import { StartLimit, settlesWithin, startLimitFor } from "./start-limit.js";
-import { resolveTarget, type SpawnSettings, type Target, type TargetDef } from "./target.js";
+import { StartLimit, settlesWithin, startLimitFor, untilAborted } from "./start-limit.js";
+import { resolveTarget, type SpawnSettings, type Target } from "./target.js";
 import { fridaTestVersion } from "./version.js";
 import { ChangeSource, startWatchLoop } from "./watch.js";
 
@@ -76,13 +74,16 @@ const usage = `
                                     "failures" prints only what failed and the summary; "ndjson" streams one JSON
                                     record per line to stdout, and prints for people to stderr (default: pretty, or
                                     $FRIDA_TEST_REPORTER)
-    -t, --timeout <s>               Abort the run after this many seconds (default: 600, 0 disables). The start, from the
-                                    device to the loaded test files, has a limit of its own: the same, but at least 60
+    -t, --timeout <s>               Abort the run after this many seconds, and report what ran until then (default: 600,
+                                    0 disables). The start, from the device to the loaded test files, has a limit of its
+                                    own: the same, but at least 60
     --timeout-factor <number>       Multiply the timeouts of all tests and hooks, e.g. 4 or 1.5 on a slow machine; not
                                     -t (default: 1, or $FRIDA_TEST_TIMEOUT_FACTOR)
     -d, --delay <s>                 Start running the test suites after this many seconds, e.g. 0.5 (default: 0)
     --isolate                       Run each test file in a freshly spawned target, killed afterwards (requires -f)
     -k, --keep-bundle               Keep the generated agent bundle in .frida-test-cache/
+    --allow-imports-from <dir>      Allow test files to import files from this folder outside the project (may be used
+                                    multiple times)
     -w, --watch                     Re-run on changes to <path>... without re-spawning/re-attaching
     -v, --verbose                   Enable verbose logging
     -h, --help                      Show this help message
@@ -107,7 +108,8 @@ function reportError(error: unknown): void {
   ndjson.error(error);
 }
 
-type Run = (signal: AbortSignal) => Promise<RunSummary>;
+// Ends with what it has so far when the time limit fires.
+type Run = (timeLimit: AbortSignal) => Promise<RunSummary>;
 
 async function runOnceAndReport(run: Run, timeout: number, outPath: string | undefined): Promise<void> {
   ndjson?.runStart();
@@ -120,16 +122,15 @@ async function runOnceAndReport(run: Run, timeout: number, outPath: string | und
 }
 
 async function runAndReport(run: Run, timeout: number, outPath: string | undefined): Promise<void> {
-  const timedOut = new AbortController();
+  const timeLimit = new AbortController();
   const timerId =
     timeout > 0
-      ? globalThis.setTimeout(() => timedOut.abort(new Error(`Test execution timed out after ${timeout} second(s)`)), timeout * 1000)
+      ? globalThis.setTimeout(() => timeLimit.abort(new Error(`Test execution timed out after ${timeout} second(s)`)), timeout * 1000)
       : undefined;
-  const signal = AbortSignal.any([interruption.signal, timedOut.signal]);
 
   let summary: RunSummary;
   try {
-    summary = await untilAborted(run(signal), signal);
+    summary = await untilAborted(run(timeLimit.signal), interruption.signal);
   } finally {
     globalThis.clearTimeout(timerId);
   }
@@ -141,19 +142,6 @@ async function runAndReport(run: Run, timeout: number, outPath: string | undefin
   ndjson?.runEnd(summary);
 
   process.exitCode = exitCodeFor(summary);
-}
-
-async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  promise.catch(() => {});
-  signal.throwIfAborted();
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = (): void => aborted.reject(signal.reason);
-  signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    return await Promise.race([promise, aborted.promise]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
 }
 
 async function waitBeforeTests(delay: number, signal: AbortSignal): Promise<void> {
@@ -204,12 +192,6 @@ async function bundleOnceItCompiles(
       if (suitePaths.length === 0) logger.warn("No test suites found; skipping this run.");
     } while (suitePaths.length === 0);
   }
-}
-
-// frida-compile blocks the event loop, so a signal that ended it is only delivered once the loop has polled again.
-async function letSignalsArrive(): Promise<void> {
-  await nextTurn();
-  await nextTurn();
 }
 
 async function throwIfInterrupted(): Promise<void> {
@@ -275,11 +257,21 @@ async function main(): Promise<void> {
     logger.info(`Resolving devices...`);
     const device = await resolveDevice(options.device, options.deviceOptions, limitStart());
     const stopForwarding = forwardSpawnedOutput(device, spawn);
-    const isolated = new IsolatedRun(device, targetDef, spawn, testSuitePaths, bundleOptions, runnerOptions, options.verbose, delay, limitStart);
+    const isolated = new IsolatedRun({
+      device,
+      target: targetDef,
+      spawn,
+      testSuitePaths,
+      bundle: bundleOptions,
+      runner: runnerOptions,
+      verbose: options.verbose,
+      limitStart,
+      waitBeforeTests: (signal) => waitBeforeTests(delay, signal),
+    });
     try {
-      await runOnceAndReport((signal) => isolated.run(signal), timeout, options.output);
+      await runOnceAndReport((timeLimit) => isolated.run(timeLimit, interruption.signal), timeout, options.output);
     } finally {
-      await isolated.dispose();
+      await isolated.stop();
       stopForwarding();
     }
     return;
@@ -315,7 +307,7 @@ async function main(): Promise<void> {
     logger.info(`Starting frida-test agent on the remote device...`);
     await runner.initialize(agentBundle, start);
     await waitBeforeTests(delay, interruption.signal);
-    await runOnceAndReport(() => runner.runTests(), timeout, options.output);
+    await runOnceAndReport((timeLimit) => runner.runTests(timeLimit), timeout, options.output);
   };
 
   try {
@@ -350,7 +342,7 @@ async function main(): Promise<void> {
         },
         limitStart,
         signal: interruption.signal,
-        runAndReport: (r) => runOnceAndReport(() => r.runTests(), timeout, options.output),
+        runAndReport: (r) => runOnceAndReport((timeLimit) => r.runTests(timeLimit), timeout, options.output),
         onTargetLost: () => {
           interruption.stopWatching = undefined;
           ended.resolve();
@@ -398,61 +390,6 @@ function forwardSpawnedOutput(device: Device, spawn: SpawnSettings): () => void 
   return () => device.output.disconnect(onOutput);
 }
 
-class IsolatedRun {
-  private current?: TestRunner;
-
-  constructor(
-    private readonly device: Device,
-    private readonly targetDef: TargetDef,
-    private readonly spawn: SpawnSettings,
-    private readonly testSuitePaths: string[],
-    private readonly bundleOptions: BundleAgentOptions,
-    private readonly runnerOptions: TestRunnerOptions,
-    private readonly verbose: boolean,
-    private readonly delay: number,
-    private readonly limitStart: (signal: AbortSignal) => StartLimit,
-  ) {}
-
-  async run(signal: AbortSignal): Promise<RunSummary> {
-    const summaries: RunSummary[] = [];
-    for (const suitePath of this.testSuitePaths) {
-      signal.throwIfAborted();
-      const name = path.relative(process.cwd(), suitePath) || suitePath;
-      const start = Date.now();
-      try {
-        logger.info(`Running ${name} in a fresh target process...`);
-        const bundle = await bundleAgent([suitePath], this.bundleOptions);
-        const start = this.limitStart(signal);
-        await letSignalsArrive();
-        const target = await resolveTarget(this.device, this.targetDef, this.spawn, start);
-        const runner = new TestRunner(this.device, target, bundle, this.verbose, this.runnerOptions);
-        this.current = runner;
-        await runner.initialize(bundle, start);
-        await waitBeforeTests(this.delay, signal);
-        summaries.push(await runner.runTests());
-      } catch (error) {
-        await letSignalsArrive();
-        signal.throwIfAborted();
-        const summary = failedFileSummary(name, error, Date.now() - start);
-        const [suite] = summary.testSuitesResults;
-        (this.runnerOptions.printSuite ?? printTestSuiteResult)(suite);
-        if (suite.testResult !== undefined) this.runnerOptions.onEvent?.({ type: "test", suite: name, path: [name], result: suite.testResult });
-        this.runnerOptions.onEvent?.({ type: "suite", result: suite });
-        summaries.push(summary);
-      } finally {
-        await this.dispose();
-      }
-    }
-    return mergeRunSummaries(summaries);
-  }
-
-  async dispose(): Promise<void> {
-    const current = this.current;
-    this.current = undefined;
-    await current?.dispose({ kill: true });
-  }
-}
-
 function flushStdioAndExit(): void {
   process.stdout.write("", () => process.stderr.write("", () => process.exit(interruption.reason?.exitCode ?? process.exitCode)));
 }
@@ -462,7 +399,7 @@ main()
   .catch(async (error: unknown) => {
     await letSignalsArrive();
     if (interruption.reason !== undefined) {
-      if (interruption.reason.exitCode !== 1) reportError(interruption.reason);
+      if (interruption.reason.canBeReported) reportError(interruption.reason);
       return;
     }
     if (error instanceof CliError) {

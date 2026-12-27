@@ -1,4 +1,5 @@
 import { createMatcher, describeCaught, matchesThrown, type Assertions, type ErrorMatch } from "./matchers.js";
+import { trackAssertion } from "./openAssertions.js";
 
 export interface Matchers<T> extends Assertions<T> {
   readonly not: Matchers<T>;
@@ -77,7 +78,7 @@ function createAsyncMatcher<T>(awaited: unknown, mode: "resolves" | "rejects", n
         const missing = Promise.reject(new Error(`Expected a matcher after .${mode}, e.g. await expect(promise).${mode}.toEqual(value)`));
         return missing.then.bind(missing);
       }
-      return (...args: unknown[]): Promise<void> => invoke(prop as SyncMethodName, args);
+      return (...args: unknown[]): Promise<void> => trackAssertion(() => invoke(prop as SyncMethodName, args));
     },
   });
 }
@@ -91,16 +92,10 @@ export function createRejectsMatcher<T>(awaited: unknown, negated = false): Asyn
 }
 
 export function createExpectMatcher<T>(actual: T, negated = false): Matchers<T> {
-  return {
-    ...createMatcher(actual, negated),
-    get not(): Matchers<T> {
-      return createExpectMatcher(actual, !negated);
-    },
-    get resolves(): AsyncMatcher<Awaited<T>> {
-      return createResolvesMatcher(actual, negated);
-    },
-    get rejects(): AsyncMatcher<unknown> {
-      return createRejectsMatcher(actual, negated);
-    },
-  };
+  // Not as getters next to a spread: for a target below ES2018 that becomes Object.assign(), which calls them without end.
+  return Object.defineProperties(createMatcher(actual, negated), {
+    not: { get: () => createExpectMatcher(actual, !negated) },
+    resolves: { get: () => createResolvesMatcher(actual, negated) },
+    rejects: { get: () => createRejectsMatcher(actual, negated) },
+  }) as Matchers<T>;
 }

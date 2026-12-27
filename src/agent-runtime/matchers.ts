@@ -1,4 +1,13 @@
-import { bridgeObjectKind, describeThrown, enumerableSymbols, formatValue, fridaRecord, fridaValueType, type BridgeObjectKind } from "./format.js";
+import {
+  bridgeObjectKind,
+  describeThrown,
+  enumerableSymbols,
+  formatValue,
+  fridaRecord,
+  fridaValueType,
+  isNativePrototype,
+  type BridgeObjectKind,
+} from "./format.js";
 import { isMock, type Mock } from "./mock.js";
 
 export type Containable<T> = T extends readonly (infer U)[] ? U : T extends ReadonlySet<infer U> ? U : T extends string ? string : never;
@@ -60,10 +69,6 @@ interface Comparison {
   expected: unknown;
   actual: unknown;
   ignoresUndefinedProperties?: boolean;
-}
-
-function brief(value: unknown): string {
-  return (typeof value === "object" || typeof value === "function") && value !== null ? formatValue(value) : String(value);
 }
 
 function looseValue(value: unknown): string {
@@ -145,14 +150,21 @@ const NATIVE_PROTOTYPES: ReadonlySet<object> = new Set(
   Object.getOwnPropertyNames(globalThis)
     .filter((name) => !STANDARD_CLASSES.has(name))
     .map((name) => Object.getOwnPropertyDescriptor(globalThis, name)?.value?.prototype)
-    .filter((prototype) => isObject(prototype) && !(prototype instanceof Error)),
+    .filter(isObject),
 );
+
+const STANDARD_PROTOTYPES: ReadonlySet<object> = new Set(
+  [...STANDARD_CLASSES].map((name) => (globalThis as Record<string, any>)[name as string]?.prototype).filter(isObject),
+);
+const isIterator = (value: object): boolean => Symbol.iterator in value || Symbol.asyncIterator in value;
 
 // An object of Frida without keys (e.g. a File) doesn't show its state, so it can only equal itself.
 function hidesItsState(value: object): boolean {
-  if (isPlain(value) || comparedKeys(value).length > 0) return false;
+  if (isPlain(value) || value instanceof Error || comparedKeys(value).length > 0) return false;
   for (let prototype = Object.getPrototypeOf(value); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
     if (NATIVE_PROTOTYPES.has(prototype)) return true;
+    // The classes of some objects, e.g. the listeners of Interceptor, aren't on globalThis.
+    if (!STANDARD_PROTOTYPES.has(prototype) && isNativePrototype(prototype) && !isIterator(value)) return true;
   }
   return false;
 }
@@ -166,8 +178,7 @@ const isComparedAsAWhole = (value: object): boolean =>
       value instanceof Map ||
       value instanceof Set ||
       value instanceof ArrayBuffer ||
-      ArrayBuffer.isView(value) ||
-      isSharedArrayBuffer(value) ||
+      value instanceof DataView ||
       isBoxed(value) ||
       hidesItsState(value)));
 
@@ -347,16 +358,15 @@ function partialMatch(actual: unknown, expected: unknown, seen?: SeenPairs): boo
     const records = comparable(actual, expected);
     return records !== undefined && partialMatch(records[0], records[1], seen);
   }
+  if (isTypedArray(expected)) return containsItemsOf(actual, expected, seen);
   if (isComparedAsAWhole(expected)) return deepEqual(actual, expected);
   if (expected instanceof Error && errorsDiffer(actual, expected)) return false;
 
   seen ??= new SeenPairs();
   if (seen.has(actual, expected)) return true;
-  const { size } = seen;
   seen.add(actual, expected);
-  const matches = containsProperties(actual, expected, seen);
-  if (!matches) seen.forgetFrom(size);
-  return matches;
+  // A pair that differs needn't be forgotten, as it ends the whole comparison.
+  return containsProperties(actual, expected, seen);
 }
 
 function containsProperties(actual: object, expected: object, seen: SeenPairs): boolean {
@@ -368,13 +378,32 @@ function containsProperties(actual: object, expected: object, seen: SeenPairs): 
     return true;
   }
 
+  return containsValues(actual, expected, comparedKeys(expected), seen);
+}
+
+function containsValues(actual: object, expected: object, keys: readonly PropertyKey[], seen?: SeenPairs): boolean {
   const ra = actual as Record<PropertyKey, unknown>;
   const re = expected as Record<PropertyKey, unknown>;
-  for (const key of comparedKeys(re)) {
-    // Classes, and Frida's objects on QuickJS, have their properties as getters of the prototype.
-    if (!(Object.hasOwn(ra, key) || key in ra) || !partialMatch(ra[key], re[key], seen)) return false;
+  for (const key of keys) {
+    if (!hasProperty(ra, key) || !partialMatch(ra[key], re[key], seen)) return false;
   }
   return true;
+}
+
+// Classes, and Frida's objects on QuickJS, have their properties as getters of the prototype. What every object has doesn't count.
+function hasProperty(object: object, key: PropertyKey): boolean {
+  if (!(key in object)) return false;
+  if (!(key in Object.prototype)) return true;
+  for (let holder: object | null = object; holder !== null && holder !== Object.prototype; holder = Object.getPrototypeOf(holder)) {
+    if (Object.hasOwn(holder, key)) return true;
+  }
+  return false;
+}
+
+// The type of the actual array doesn't matter, as in Jest.
+function containsItemsOf(actual: object, expected: Uint8Array, seen?: SeenPairs): boolean {
+  if (!Array.isArray(actual) && !isTypedArray(actual)) return false;
+  return sameItems(expected, actual) && containsValues(actual, expected, comparedKeys(expected).slice(expected.length), seen);
 }
 
 function parseKeyPath(keyPath: KeyPath): Array<string | number> {
@@ -449,7 +478,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
     toBe: (expected) =>
       compare(
         Object.is(actual, expected),
-        () => `Expected ${brief(actual)} ${phrase} be ${brief(expected)}`,
+        () => `Expected ${formatValue(actual)} ${phrase} be ${formatValue(expected)}`,
         () => ({ matcher: "toBe", expected, actual }),
       ),
 
@@ -460,12 +489,12 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
         () => ({ matcher: "toEqual", expected, actual, ignoresUndefinedProperties: true }),
       ),
 
-    toBeTruthy: () => check(Boolean(actual), () => `Expected ${brief(actual)} ${phrase} be truthy`),
-    toBeFalsy: () => check(!actual, () => `Expected ${brief(actual)} ${phrase} be falsy`),
-    toBeNull: () => check(actual === null, () => `Expected ${brief(actual)} ${phrase} be null`),
-    toBeDefined: () => check(actual !== undefined, () => `Expected ${brief(actual)} ${phrase} be defined`),
-    toBeUndefined: () => check(actual === undefined, () => `Expected ${brief(actual)} ${phrase} be undefined`),
-    toBeNaN: () => check(typeof actual === "number" && Number.isNaN(actual), () => `Expected ${brief(actual)} ${phrase} be NaN`),
+    toBeTruthy: () => check(Boolean(actual), () => `Expected ${formatValue(actual)} ${phrase} be truthy`),
+    toBeFalsy: () => check(!actual, () => `Expected ${formatValue(actual)} ${phrase} be falsy`),
+    toBeNull: () => check(actual === null, () => `Expected ${formatValue(actual)} ${phrase} be null`),
+    toBeDefined: () => check(actual !== undefined, () => `Expected ${formatValue(actual)} ${phrase} be defined`),
+    toBeUndefined: () => check(actual === undefined, () => `Expected ${formatValue(actual)} ${phrase} be undefined`),
+    toBeNaN: () => check(typeof actual === "number" && Number.isNaN(actual), () => `Expected ${formatValue(actual)} ${phrase} be NaN`),
 
     toBeGreaterThan: (expected) => {
       assertIsNumber(actual, "actual");
@@ -507,7 +536,7 @@ export function createMatcher<T>(actual: T, negated = false): Assertions<T> {
     toHaveLength: (expected) => {
       const length = (actual as { length?: unknown } | null | undefined)?.length;
       assertIsNumber(length, "actual.length");
-      check(length === expected, () => `Expected ${describeCaught(actual)} ${phrase} have length ${expected} but got ${length}`);
+      check(length === expected, () => `Expected ${describeCaught(actual)} ${phrase} have length ${formatValue(expected)} but got ${length}`);
     },
 
     toMatch: (expected) => {

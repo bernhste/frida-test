@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import type { AgentMessage } from "../../src/host/protocol.js";
-import { RunTracker, countResult } from "../../src/host/run-tracker.js";
+import { RunTracker } from "../../src/host/run-tracker.js";
 
 const crash = { reason: "crashed", message: "the target detached (process-terminated)" } as const;
 
@@ -153,23 +153,47 @@ describe("RunTracker", () => {
     expect(summary.testSuitesResults).toEqual([result]);
     expect(summary).toMatchObject({ total: 1, failed: 1, incomplete: 0 });
   });
-});
 
-describe("countResult", () => {
-  it("counts leaves, and an empty describe only when it failed", () => {
-    expect(countResult({ name: "d", status: "passed", durationMs: 0, children: [] })).toEqual({ total: 0, passed: 0, failed: 0, skipped: 0 });
-    expect(countResult({ name: "d", status: "failed", durationMs: 0, children: [] })).toEqual({ total: 1, passed: 0, failed: 1, skipped: 0 });
-    expect(
-      countResult({
-        name: "d",
-        status: "failed",
-        durationMs: 0,
-        children: [
-          { name: "a", status: "passed", durationMs: 0 },
-          { name: "b", status: "skipped", durationMs: 0 },
-          { name: "e", status: "failed", durationMs: 0, children: [{ name: "c", status: "failed", durationMs: 0 }] },
+  it("counts the tests that the plan says are skipped as skipped, in the running suite and in those that didn't start", () => {
+    const { summary } = track(
+      {
+        type: "run-started",
+        suites: [
+          { name: "a", tests: 5, skipped: 2 },
+          { name: "b", tests: 4, skipped: 1 },
+          { name: "c", tests: 3, skipped: 3 },
         ],
-      }),
-    ).toEqual({ total: 3, passed: 1, failed: 1, skipped: 1 });
+      },
+      { type: "test-suite-started", name: "a" },
+      { type: "test-finished", suite: "a", path: ["a", "s"], result: { name: "s", status: "skipped", durationMs: 0 } },
+      { type: "step-started", suite: "a", path: ["a", "t"], step: "test", timeoutMs: 5 },
+    ).abort(crash);
+    expect(summary).toMatchObject({ total: 12, passed: 0, failed: 6, skipped: 6, incomplete: 5 });
+    expect(summary.testSuitesResults.map(({ name, status }) => [name, status])).toEqual([
+      ["a", "failed"],
+      ["b", "failed"],
+      ["c", "skipped"],
+    ]);
+    expect(summary.testSuitesResults[0].testResult?.children?.at(-1)?.name).toBe("2 test(s) not run");
+  });
+
+  it("counts a suite once that started but had no test yet", () => {
+    const { summary } = track({ type: "run-started", suites: [{ name: "a", tests: 2 }] }, { type: "test-suite-started", name: "a" }).abort(crash);
+    expect(summary).toMatchObject({ total: 2, failed: 2, incomplete: 2 });
+    expect(summary.testSuitesResults).toMatchObject([{ name: "a", status: "failed", testResult: { children: [{ name: "2 test(s) not run" }] } }]);
+  });
+
+  it("counts what is added to a suite before it is counted", () => {
+    const passed = { name: "t", status: "passed" as const, durationMs: 1 };
+    const { summary } = track(
+      { type: "run-started", suites: [{ name: "a", tests: 1 }] },
+      { type: "test-suite-started", name: "a" },
+      { type: "test-finished", suite: "a", path: ["a", "t"], result: passed },
+    ).abort(crash, (suite) => {
+      const [test] = suite.testResult?.children ?? [];
+      if (test !== undefined) test.status = "failed";
+    });
+    expect(summary).toMatchObject({ total: 1, passed: 0, failed: 1 });
+    expect(passed.status).toBe("passed");
   });
 });

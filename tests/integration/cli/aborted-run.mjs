@@ -11,6 +11,7 @@ const cliPath = process.env.FRIDA_TEST_CLI ?? path.join(repoRoot, "bin", "frida-
 const fixtures = path.join(repoRoot, "tests", "integration", "cli", "fixtures");
 const abortedRunDir = path.join(fixtures, "aborted-run");
 const interruptedDir = path.join(fixtures, "interrupted");
+const timeLimitDir = path.join(fixtures, "time-limit");
 const targetArgs = process.argv.slice(2);
 // The fixtures' steps answer within milliseconds, so the checks don't wait frida-test's 5 s before they call an agent blocked.
 const WATCHDOG_GRACE_MS = 1000;
@@ -53,24 +54,28 @@ async function runCli(args, { target = targetArgs, onStart = () => {}, onOutput 
   }
 }
 
-function runInterrupted(signal, args) {
+function runInterrupted(signal, args, { testPath = interruptedDir, when = /target pid \d+/, delayMs = 0 } = {}) {
   let sent = false;
-  return runCli([...args, interruptedDir], {
+  return runCli([...args, testPath], {
     onOutput: (output, child) => {
-      if (sent || !/target pid \d+/.test(output)) return;
+      if (sent || !when.test(output)) return;
       sent = true;
-      child.kill(signal);
+      setTimeout(() => child.kill(signal), delayMs);
     },
   });
 }
 
 const targetPids = (output) => [...output.matchAll(/target pid (\d+)/g)].map((match) => match[1]);
 
-async function isRunning(pid) {
+async function canAttach(attachOption, value) {
   const spawnOption = targetArgs.findIndex((arg) => arg === "-f" || arg === "--file");
-  const { code } = await runCli([path.join(abortedRunDir, "survivor.test.ts")], { target: [...targetArgs.toSpliced(spawnOption, 2), "-p", pid] });
+  const target = [...targetArgs.toSpliced(spawnOption, 2), attachOption, value ?? targetArgs[spawnOption + 1]];
+  const { code } = await runCli([path.join(abortedRunDir, "survivor.test.ts")], { target });
   return code === 0;
 }
+
+const isRunning = (pid) => canAttach("-p", pid);
+const isAppRunning = () => canAttach("-N");
 
 function findTest(report, name) {
   const visit = (node) => (node.name === name && !node.children ? node : (node.children ?? []).map(visit).find(Boolean));
@@ -157,12 +162,68 @@ const cases = [
     },
   ],
   [
-    "-t ends a run with --isolate before the next file",
+    "Ctrl+C with --isolate leaves no target behind, also while one is spawned or killed",
     async () => {
-      const { code, output } = await runCli(["-t", "6", "--isolate", interruptedDir]);
+      const testPath = path.join(abortedRunDir, "survivor.test.ts");
+      for (const delayMs of [0, 5]) {
+        const { code, output } = await runInterrupted("SIGINT", ["--isolate", "-v"], { testPath, when: /Test suite "survivor" finished/, delayMs });
+        assert.equal(code, 130);
+        assert.equal(await isRunning(targetPids(output)[0]), false, `${delayMs} ms after the last test: the target is gone`);
+      }
+      for (const delayMs of [300, 600, 900, 1200]) {
+        const { code } = await runInterrupted("SIGINT", ["--isolate", "-v"], { when: /Running .* in a fresh target process/, delayMs });
+        assert.equal(code, 130);
+        assert.equal(await isAppRunning(), false, `${delayMs} ms after the start: no target is left`);
+      }
+    },
+  ],
+  [
+    "-t ends a run as an aborted one that names the running test and what didn't run, also with --isolate",
+    async () => {
+      for (const args of [
+        ["-t", "3"],
+        ["-t", "12", "--isolate"],
+      ]) {
+        const { code, output, report } = await runCli([...args, "--kill-on-exit", timeLimitDir]);
+        const run = JSON.stringify(args);
+        assert.equal(code, 1, run);
+        assert.match(output, /Run aborted \(timeout\): Test execution timed out after \d+ second\(s\)/, run);
+        assert.equal(report.aborted?.reason, "timeout", run);
+        assert.equal(findTest(report, "passes before the time limit")?.status, "passed", run);
+        assert.equal(findTest(report, "waits for the time limit")?.failureReason, "timeout", run);
+        assert.match(report.testSuitesResults[2].name, /^not run$|cNotRun\.test\.ts$/, run);
+        assert.equal(report.testSuitesResults[2].testResult.failureReason, "incomplete", run);
+        assert.deepEqual([report.total, report.passed, report.failed, report.skipped, report.incomplete], [5, 1, 3, 1, 2], run);
+        assert.equal(await isRunning(targetPids(output)[0]), false, `${run}: the target is gone`);
+      }
+    },
+  ],
+  [
+    "-t doesn't wait long for a blocked agent",
+    async () => {
+      let abortedAt;
+      const { code, output, report } = await runCli(["-t", "3", "--timeout-factor", "200", path.join(abortedRunDir, "blocked.test.ts")], {
+        onOutput: (text) => {
+          if (text.includes(" FAIL ")) abortedAt ??= performance.now();
+        },
+      });
+      const tookMs = performance.now() - abortedAt;
       assert.equal(code, 1);
-      assert.match(output, /Test execution timed out after 6 second\(s\)/);
-      assert.ok(targetPids(output).length <= 1, "only the first file may have started");
+      assert.match(report.aborted?.message, /^Test execution timed out/);
+      assert.equal(findTest(report, "blocks the agent thread")?.failureReason, "timeout");
+      assert.match(output, /The agent can't be unloaded: killing the target/);
+      assert.ok(tookMs < 12_000, `the cleanup took ${tookMs} ms`);
+    },
+  ],
+  [
+    "a message that frida-test can't process fails the run, which cleans up",
+    async () => {
+      const { code, output, report } = await runCli(["--kill-on-exit", path.join(fixtures, "unusable-message")]);
+      assert.equal(code, 1);
+      assert.match(output, /The agent sent a message that frida-test can't process/);
+      assert.doesNotMatch(output, /node:|^\s+at /m);
+      assert.equal(report, undefined);
+      assert.equal(await isRunning(targetPids(output)[0]), false, "the target is gone");
     },
   ],
   [

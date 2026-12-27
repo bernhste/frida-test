@@ -1,6 +1,5 @@
 import type {
   AgentMessage,
-  FailureReason,
   HostMessage,
   PlannedSuite,
   RunOptions,
@@ -12,8 +11,10 @@ import type {
   TestStatus,
   TestSuiteResult,
 } from "frida-test/protocol.js";
-import { describeThrown, formatValue } from "./format.js";
-import { AssertionError } from "./matchers.js";
+import { callSite } from "./callSite.js";
+import { addFailure, serializeError, TimeoutError, toFailure, type Failure } from "./failure.js";
+import { describeThrown, formatValue, safely } from "./format.js";
+import { trackAssertionsOfStep } from "./openAssertions.js";
 
 // Declared locally so consumers of globals.d.ts don't need @types/frida-gum installed.
 declare function recv(type: string, callback: (message: unknown) => void): unknown;
@@ -30,8 +31,10 @@ const DEFAULT_TEST_TIMEOUT_MS = 5000;
 // The largest delay that the timers of the agent and the host's watchdog both support.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-// Kept from before the test files load, as a test can replace Date.now.
+// Kept from before the test files load, as a test can replace them.
 const now = Date.now;
+const startTimer = setTimeout;
+const stopTimer = clearTimeout;
 
 // The clock of the target can be set back during a run.
 function elapsedSince(start: number): number {
@@ -56,57 +59,130 @@ interface TestSuiteNode {
   fn: TestFn;
   mode?: NodeMode;
   timeoutMs?: number;
+  location?: SourceLocation;
+  // The file whose hooks apply. Only set at the top level.
+  file?: TestFile;
   children?: TestSuiteNode[];
   hooks?: HooksBag;
   expandError?: TestError;
   subtreeHasOnly?: boolean;
   matchesFilter?: boolean;
+  decision?: Decision;
+}
+
+// What happens to a node in this run, decided before the first hook runs.
+interface Decision {
+  skipped: boolean;
+  tests: number;
+  skippedTests: number;
+  // Without the tests below a describe() that failed while it registered them.
+  testsToRun: number;
+  // The describe() failed before the run: it threw, or it has no test.
+  error?: TestError;
+  failsBelow: boolean;
+}
+
+interface Hook {
+  fn: HookFn;
   location?: SourceLocation;
 }
 
-interface HooksBag {
-  beforeEach: HookFn[];
-  afterEach: HookFn[];
-  beforeAll: HookFn[];
-  afterAll: HookFn[];
-}
-
-interface EachHooks {
-  beforeEach: HookFn[];
-  afterEach: HookFn[];
-}
+type HookKind = "beforeEach" | "afterEach" | "beforeAll" | "afterAll";
+type HooksBag = Record<HookKind, Hook[]>;
+type EachHooks = Pick<HooksBag, "beforeEach" | "afterEach">;
 
 function createHooksBag(): HooksBag {
   return { beforeEach: [], afterEach: [], beforeAll: [], afterAll: [] };
 }
+
+const NO_HOOKS: Readonly<HooksBag> = createHooksBag();
 
 interface Frame {
   children: TestSuiteNode[];
   hooks: HooksBag;
 }
 
+interface TestFile {
+  id: string;
+  name: string;
+  hooks: HooksBag;
+  registeredTests: boolean;
+}
+
 export const registry: TestSuiteNode[] = [];
 const rootHooks: HooksBag = createHooksBag();
 const stack: Frame[] = [{ children: registry, hooks: rootHooks }];
+
+const testFiles: TestFile[] = [];
+
+// The bundler calls this before each test file loads: the id is the path that source maps give the file, the name is for people.
+export function beginFile(id: string, name: string): void {
+  testFiles.push({ id, name, hooks: createHooksBag(), registeredTests: false });
+}
+
+const fileWithId = (id: string | undefined): TestFile | undefined => testFiles.find((file) => file.id === id);
+
+// The last file is the one that is loading.
+const fileOf = (location: SourceLocation | undefined): TestFile | undefined => fileWithId(location?.file) ?? testFiles.at(-1);
+
+let testsCollected = false;
+let lateRegistrations: TestResult[] = [];
 
 function currentFrame(): Frame {
   return stack[stack.length - 1];
 }
 
+const isAtTopLevel = (): boolean => stack.length === 1;
+
+// Not thrown, as nobody would see an error in a promise or in a callback of the target.
+function rememberLateRegistration(name: string, call: string, whatDidNotRun: string): void {
+  const { stack, location } = callSite();
+  const during = runningStep === undefined ? "" : ` Running at that time: ${runningStep}.`;
+  const message =
+    `${call} was called after the run had started, so ${whatDidNotRun}. ` +
+    `Call it while the test file loads, not in a test, a hook or a callback such as Java.perform().${during}`;
+  lateRegistrations.push({
+    name,
+    status: "failed",
+    durationMs: 0,
+    error: { message, stack },
+    ...(location !== undefined && { location }),
+  });
+}
+
 function registerNode(kind: NodeKind, name: string, fn: TestFn, mode?: NodeMode, timeoutMs?: number): void {
-  const node: TestSuiteNode = { kind, name: nameText(name), fn, mode, timeoutMs, location: callerLocation() };
+  const node: TestSuiteNode = { kind, name: nameText(name), fn, mode, timeoutMs };
+  const call = `${kind}(${JSON.stringify(node.name)})`;
+  if (testsCollected) {
+    rememberLateRegistration(node.name, call, kind === "it" ? "it didn't run" : "its tests didn't run");
+    return;
+  }
+
+  node.location = callSite().location;
+  if (isAtTopLevel()) node.file = fileOf(node.location);
+  const file = node.file ?? fileWithId(node.location?.file);
+  if (file !== undefined) file.registeredTests = true;
+
   if (typeof fn !== "function") {
-    node.fn = failWith(`${kind}(${JSON.stringify(node.name)}) needs a function as its second argument, but got ${formatValue(fn)}`);
+    node.fn = failWith(`${call} needs a function as its second argument, but got ${formatValue(fn)}`);
   } else if (safely(() => Number.isNaN(effectiveTimeoutMs(timeoutMs))) !== false) {
-    node.fn = failWith(`${kind}(${JSON.stringify(node.name)}) needs a number of milliseconds as its timeout, but got ${formatValue(timeoutMs)}`);
+    node.fn = failWith(`${call} needs a number of milliseconds as its timeout, but got ${formatValue(timeoutMs)}`);
     node.timeoutMs = undefined;
   }
   currentFrame().children.push(node);
 }
 
-function registerHook(kind: keyof HooksBag, fn: HookFn): void {
-  const hook = typeof fn === "function" ? fn : failWith(`${kind}() needs a function, but got ${formatValue(fn)}`);
-  currentFrame().hooks[kind].push(hook);
+function registerHook(kind: HookKind, fn: HookFn): void {
+  if (testsCollected) {
+    rememberLateRegistration(`${kind} hook`, `${kind}()`, "it didn't run");
+    return;
+  }
+  const { location } = callSite();
+  const hook: Hook = { fn: typeof fn === "function" ? fn : failWith(`${kind}() needs a function, but got ${formatValue(fn)}`), location };
+  // A module that several test files share, e.g. a setup file, registers its hooks outside of any test file: they apply to all.
+  const isOfOneFile = isAtTopLevel() && location !== undefined;
+  const { hooks } = (isOfOneFile ? fileOf(location) : undefined) ?? currentFrame();
+  hooks[kind].push(hook);
 }
 
 // The error is created here so that its stack names the line that registers the test or hook.
@@ -123,30 +199,6 @@ function nameText(name: unknown): string {
   if (typeof name !== "function") return describeThrown(name);
   const functionName = safely(() => name.name);
   return typeof functionName === "string" && functionName !== "" ? functionName : formatValue(name);
-}
-
-function safely<T>(read: () => T): T | undefined {
-  try {
-    return read();
-  } catch {
-    return undefined;
-  }
-}
-
-const STACK_FRAME_LOCATION = /([^\s()]+):(\d+):(\d+)\)?$/;
-const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
-
-// Innermost *.test.* frame so helpers in non-test files report the test's call site.
-function callerLocation(): SourceLocation | undefined {
-  const stack = new Error().stack;
-  if (stack === undefined) return undefined;
-  for (const frame of stack.split("\n")) {
-    const match = STACK_FRAME_LOCATION.exec(frame.trim());
-    if (match !== null && TEST_FILE.test(match[1])) {
-      return { file: match[1], line: Number(match[2]), column: Number(match[3]) };
-    }
-  }
-  return undefined;
 }
 
 function located(result: TestResult, node: TestSuiteNode): TestResult {
@@ -169,41 +221,9 @@ export const afterEach = (fn: HookFn): void => registerHook("afterEach", fn);
 export const beforeAll = (fn: HookFn): void => registerHook("beforeAll", fn);
 export const afterAll = (fn: HookFn): void => registerHook("afterAll", fn);
 
-// GumJS on V8 exposes Error.stack as a boxed String object; unwrap via prototype in case toString was overridden.
-function stringOrUndefined(value: unknown): string | undefined {
-  if (typeof value === "string") return value;
-  return safely(() => (value instanceof String ? String.prototype.valueOf.call(value) : undefined));
-}
-
-function isInstance<T>(value: unknown, type: abstract new (...args: never[]) => T): value is T {
-  return safely(() => value instanceof type) === true;
-}
-
-// A test can throw anything, also a value that throws again when it is read.
-function serializeError(err: unknown): TestError {
-  if (!isInstance(err, Error)) return { message: describeThrown(err) };
-  const message = safely(() => String(err.message)) ?? describeThrown(err);
-  const stack = stringOrUndefined(safely(() => err.stack));
-  if (isInstance(err, AssertionError) && err.expected !== undefined && err.actual !== undefined) {
-    return { message, stack, matcher: err.matcher, expected: err.expected, actual: err.actual };
-  }
-  return { message, stack };
-}
-
-class TimeoutError extends Error {}
-
-interface Failure {
-  error: TestError;
-  failureReason?: FailureReason;
-}
-
-function toFailure(err: unknown): Failure {
-  const error = serializeError(err);
-  return isInstance(err, TimeoutError) ? { error, failureReason: "timeout" } : { error };
-}
-
 let emitMessage: (message: AgentMessage) => void = () => {};
 let currentSuite: string | undefined;
+let runningStep: string | undefined;
 let acknowledgeSteps = false;
 let timeoutFactor = 1;
 
@@ -234,49 +254,105 @@ function effectiveTimeoutMs(timeoutMs: number = DEFAULT_TEST_TIMEOUT_MS): number
   return Math.min(Math.max(Math.round(timeoutMs * timeoutFactor), 1), MAX_TIMER_MS);
 }
 
-function withTimeout<T>(fn: () => T | Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new TimeoutError(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-    Promise.resolve()
+const nextTurn = (): Promise<void> => new Promise((resolve) => void startTimer(resolve, 0));
+
+// The stack of an error in a test then ends in the test. V8 would follow an await, or resolve() given to then(), to the caller.
+const callApart = (fn: HookFn): Promise<void> =>
+  new Promise((resolve, reject) => {
+    void Promise.resolve()
       .then(fn)
       .then(
-        (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (err: unknown) => {
-          clearTimeout(timer);
-          reject(err);
-        },
+        () => resolve(),
+        (error: unknown) => reject(error),
       );
+  });
+
+function withTimeout(fn: HookFn, timeoutMs: number, label: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const assertions = trackAssertionsOfStep();
+    const timer = startTimer(() => {
+      const reason = assertions.isWaiting() ? ", while it waited for an assertion with .resolves or .rejects that wasn't awaited" : "";
+      reject(new TimeoutError(`${label} timed out after ${timeoutMs}ms${reason}`));
+    }, timeoutMs);
+    const run = async (): Promise<void> => {
+      await callApart(fn);
+      await assertions.settle();
+      // The timer of a step that blocked the thread past its timeout fires only now.
+      await nextTurn();
+    };
+    const finish = (settle: () => void): void => {
+      stopTimer(timer);
+      settle();
+    };
+    run().then(
+      () => finish(resolve),
+      (err: unknown) => finish(() => reject(err)),
+    );
   });
 }
 
-async function runSetupHooks(hooks: HookFn[], step: StepKind, path: string[], location?: SourceLocation): Promise<Failure | undefined> {
-  const timeoutMs = effectiveTimeoutMs();
+function describeStep(step: StepKind, path: string[]): string {
+  const target = path.length === 0 ? "" : JSON.stringify(path.join(" > "));
+  if (step === "test") return `the test ${target}`;
+  return `${step === "afterEach" || step === "afterAll" ? "an" : "a"} ${step} hook${target && ` of ${target}`}`;
+}
+
+async function runStep(
+  step: StepKind,
+  path: string[],
+  fn: HookFn,
+  timeoutMs: number,
+  label: string,
+  location?: SourceLocation,
+): Promise<Failure | undefined> {
+  await announceStep(step, path, timeoutMs, location);
+  runningStep = describeStep(step, path);
+  try {
+    await withTimeout(fn, timeoutMs, label);
+    return undefined;
+  } catch (err) {
+    // Frida reports the errors of callbacks to the host, which adds them to the step that it knows as the current one.
+    await nextTurn();
+    return toFailure(err);
+  } finally {
+    runningStep = undefined;
+  }
+}
+
+const runHook = (hook: Hook, kind: HookKind, path: string[], location?: SourceLocation): Promise<Failure | undefined> =>
+  runStep(kind, path, hook.fn, effectiveTimeoutMs(), `${kind} hook`, location ?? hook.location);
+
+async function runSetupHooks(
+  hooks: Hook[],
+  kind: "beforeEach" | "beforeAll",
+  path: string[],
+  location?: SourceLocation,
+): Promise<Failure | undefined> {
   for (const hook of hooks) {
-    try {
-      await announceStep(step, path, timeoutMs, location);
-      await withTimeout(hook, timeoutMs, "Hook");
-    } catch (err) {
-      return toFailure(err);
-    }
+    const failure = await runHook(hook, kind, path, location);
+    if (failure) return failure;
   }
   return undefined;
 }
 
-async function runTeardownHooks(hooks: HookFn[], step: StepKind, path: string[], location?: SourceLocation): Promise<Failure | undefined> {
-  let firstFailure: Failure | undefined;
-  const timeoutMs = effectiveTimeoutMs();
+async function runTeardownHooks(
+  hooks: Hook[],
+  kind: "afterEach" | "afterAll",
+  path: string[],
+  location?: SourceLocation,
+): Promise<Failure | undefined> {
+  let failure: Failure | undefined;
   for (const hook of hooks) {
-    try {
-      await announceStep(step, path, timeoutMs, location);
-      await withTimeout(hook, timeoutMs, "Hook");
-    } catch (err) {
-      firstFailure ??= toFailure(err);
-    }
+    failure = addFailure(failure, await runHook(hook, kind, path, location), `Another ${kind} hook`);
   }
-  return firstFailure;
+  return failure;
+}
+
+// The afterAll hooks also run after a failed beforeAll, as it can have set up a part.
+async function runBeforeAllHooks(hooks: HooksBag, path: string[], location?: SourceLocation): Promise<Failure | undefined> {
+  const failure = await runSetupHooks(hooks.beforeAll, "beforeAll", path, location);
+  if (failure === undefined) return undefined;
+  return addFailure(failure, await runTeardownHooks(hooks.afterAll, "afterAll", path, location), "An afterAll hook");
 }
 
 interface Counts {
@@ -286,10 +362,18 @@ interface Counts {
   skipped: number;
 }
 
-const ZERO_COUNTS: Counts = { total: 0, passed: 0, failed: 0, skipped: 0 };
+const NO_TESTS: Counts = { total: 0, passed: 0, failed: 0, skipped: 0 };
 
 function addCounts(a: Counts, b: Counts): Counts {
   return { total: a.total + b.total, passed: a.passed + b.passed, failed: a.failed + b.failed, skipped: a.skipped + b.skipped };
+}
+
+const countOne = (status: TestStatus): Counts => ({ ...NO_TESTS, total: 1, [status]: 1 });
+
+function countResult(result: TestResult): Counts {
+  if (result.children === undefined) return countOne(result.status);
+  const counts = result.children.map(countResult).reduce(addCounts, NO_TESTS);
+  return result.error !== undefined && counts.failed === 0 ? addCounts(counts, countOne("failed")) : counts;
 }
 
 let expandLock: Promise<void> = Promise.resolve();
@@ -386,146 +470,108 @@ function childRunCtx(node: TestSuiteNode, ctx: RunCtx): RunCtx {
   };
 }
 
-// The filter or an .only elsewhere can't tell which tests a describe() that threw would have had, so it fails.
-function buildSkippedResult(node: TestSuiteNode, ctx: RunCtx): { result: TestResult; counts: Counts } {
-  if (node.kind === "it") {
-    return { result: located({ name: node.name, status: "skipped", durationMs: 0 }, node), counts: { total: 1, passed: 0, failed: 0, skipped: 1 } };
-  }
-  if (node.expandError && !isExplicitlySkipped(node, ctx)) {
-    const { result, counts } = buildFailedSuite(node, { error: node.expandError }, 0);
-    return { result: located(result, node), counts };
-  }
+const sum = (numbers: number[]): number => numbers.reduce((a, b) => a + b, 0);
 
-  const children: TestResult[] = [];
-  let counts = ZERO_COUNTS;
-  for (const child of node.children ?? []) {
-    const childRun = buildSkippedResult(child, childRunCtx(node, ctx));
-    children.push(childRun.result);
-    counts = addCounts(counts, childRun.counts);
-  }
-  const status: TestStatus = counts.failed > 0 ? "failed" : "skipped";
-  return { result: located({ name: node.name, status, durationMs: 0, children }, node), counts };
-}
-
-function failedChildren(node: TestSuiteNode, nodes: TestSuiteNode[]): TestResult[] {
-  return nodes.map((child) =>
-    located(
-      { name: child.name, status: "failed", durationMs: 0, error: { message: `parent suite "${node.name}" failed before this test could run` } },
-      child,
-    ),
-  );
-}
-
-function buildFailedSuite(node: TestSuiteNode, failure: Failure, durationMs: number): { result: TestResult; counts: Counts } {
-  const children = failedChildren(node, node.children ?? []);
-  // Count an empty failed suite as 1 failure so it isn't reported as 0 failed.
-  const failedCount = Math.max(1, children.length);
+function noTestError(node: TestSuiteNode): TestError {
   return {
-    result: { name: node.name, status: "failed", durationMs, ...failure, children },
-    counts: { total: failedCount, passed: 0, failed: failedCount, skipped: 0 },
+    message:
+      `describe(${JSON.stringify(node.name)}) has no test. Call it() directly in its function, not in a callback such as Java.perform(), ` +
+      `and use describe.skip() or it.skip() for tests that this target can't run.`,
   };
 }
 
-async function runTestSuiteNode(
-  node: TestSuiteNode,
-  parentHooks: EachHooks,
-  ctx: RunCtx,
-  parentPath: string[],
-): Promise<{ result: TestResult; counts: Counts }> {
-  const run = await runNode(node, parentHooks, ctx, parentPath);
-  return { result: located(run.result, node), counts: run.counts };
+function decide(node: TestSuiteNode, ctx: RunCtx): Decision {
+  const skipped = isNodeSkipped(node, ctx);
+  if (node.kind === "it") {
+    node.decision = { skipped, tests: 1, skippedTests: skipped ? 1 : 0, testsToRun: skipped ? 0 : 1, failsBelow: false };
+    return node.decision;
+  }
+
+  const below = (node.children ?? []).map((child) => decide(child, childRunCtx(node, ctx)));
+  const tests = sum(below.map((child) => child.tests));
+  const failsBelow = below.some((child) => child.error !== undefined || child.failsBelow);
+  // The filter or an .only elsewhere can't tell which tests a describe() that threw would have had, so it fails.
+  let error = ctx.ancestorSkipped ? undefined : node.expandError;
+  if (error === undefined && !skipped && tests === 0 && !failsBelow) error = noTestError(node);
+  node.decision = {
+    skipped,
+    tests,
+    skippedTests: sum(below.map((child) => child.skippedTests)),
+    testsToRun: node.expandError === undefined ? sum(below.map((child) => child.testsToRun)) : 0,
+    error,
+    failsBelow,
+  };
+  return node.decision;
 }
 
-async function runNode(
-  node: TestSuiteNode,
-  parentHooks: EachHooks,
-  ctx: RunCtx,
-  parentPath: string[],
-): Promise<{ result: TestResult; counts: Counts }> {
-  const start = now();
+const decisionOf = (node: TestSuiteNode): Decision => node.decision!;
+
+const skippedTest = (node: TestSuiteNode): TestResult => located({ name: node.name, status: "skipped", durationMs: 0 }, node);
+
+function describeResult(node: TestSuiteNode, children: TestResult[], durationMs: number, failure?: Failure): TestResult {
+  const failed = failure !== undefined || children.some((child) => child.status === "failed");
+  const skipped = children.length === 0 ? decisionOf(node).skipped : children.every((child) => child.status === "skipped");
+  return located({ name: node.name, status: failed ? "failed" : skipped ? "skipped" : "passed", durationMs, ...failure, children }, node);
+}
+
+// The result of a node that can't run because of the failure.
+function failedResult(node: TestSuiteNode, failure: Failure, durationMs: number): TestResult {
+  if (node.kind === "it") return located({ name: node.name, status: "failed", durationMs, ...failure }, node);
+  return describeResult(node, resultsBelowFailed(node, node.name), durationMs, failure);
+}
+
+function resultsBelowFailed(node: TestSuiteNode, failedSuite: string): TestResult[] {
+  return (node.children ?? []).map((child) => {
+    const { skipped, error } = decisionOf(child);
+    if (error !== undefined) return failedResult(child, { error }, 0);
+    if (child.kind === "describe") return describeResult(child, resultsBelowFailed(child, failedSuite), 0);
+    if (skipped) return skippedTest(child);
+    return failedResult(child, { error: { message: `parent suite "${failedSuite}" failed before this test could run` } }, 0);
+  });
+}
+
+const addEachHooks = (outer: EachHooks, inner: EachHooks): EachHooks => ({
+  beforeEach: [...outer.beforeEach, ...inner.beforeEach],
+  afterEach: [...inner.afterEach, ...outer.afterEach],
+});
+
+function runNode(node: TestSuiteNode, eachHooks: EachHooks, parentPath: string[]): Promise<TestResult> {
   const path = [...parentPath, node.name];
-
-  if (node.kind === "describe") {
-    const nodes = node.children ?? [];
-    const hooks = node.hooks ?? createHooksBag();
-
-    if (node.expandError) {
-      return buildFailedSuite(node, { error: node.expandError }, elapsedSince(start));
-    }
-
-    if (isNodeSkipped(node, ctx)) {
-      return buildSkippedResult(node, ctx);
-    }
-
-    const combinedHooks: EachHooks = {
-      beforeEach: [...parentHooks.beforeEach, ...hooks.beforeEach],
-      afterEach: [...hooks.afterEach, ...parentHooks.afterEach],
-    };
-
-    const beforeAllFailure = await runSetupHooks(hooks.beforeAll, "beforeAll", path, node.location);
-    if (beforeAllFailure) {
-      await runTeardownHooks(hooks.afterAll, "afterAll", path, node.location);
-      return buildFailedSuite(node, beforeAllFailure, elapsedSince(start));
-    }
-
-    const children: TestResult[] = [];
-    let counts = ZERO_COUNTS;
-    for (const child of nodes) {
-      const childRun = await runTestSuiteNode(child, combinedHooks, childRunCtx(node, ctx), path);
-      children.push(childRun.result);
-      counts = addCounts(counts, childRun.counts);
-    }
-
-    const afterAllFailure = await runTeardownHooks(hooks.afterAll, "afterAll", path, node.location);
-    if (afterAllFailure) {
-      children.push({ name: "afterAll hook", status: "failed", durationMs: 0, ...afterAllFailure });
-      counts = addCounts(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
-    }
-
-    const status: TestStatus = counts.failed > 0 ? "failed" : "passed";
-    const result: TestResult = { name: node.name, status, durationMs: elapsedSince(start), children };
-    return { result, counts };
-  }
-
-  if (isNodeSkipped(node, ctx)) {
-    return buildSkippedResult(node, ctx);
-  }
-
-  const beforeEachFailure = await runSetupHooks(parentHooks.beforeEach, "beforeEach", path, node.location);
-  let result: TestResult;
-  let counts: Counts;
-  if (beforeEachFailure) {
-    result = { name: node.name, status: "failed", durationMs: 0, ...beforeEachFailure };
-    counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
-  } else {
-    const timeoutMs = effectiveTimeoutMs(node.timeoutMs);
-    try {
-      await announceStep("test", path, timeoutMs, node.location);
-      await withTimeout(node.fn, timeoutMs, `Test "${node.name}"`);
-      result = { name: node.name, status: "passed", durationMs: 0 };
-      counts = { total: 1, passed: 1, failed: 0, skipped: 0 };
-    } catch (err) {
-      result = { name: node.name, status: "failed", durationMs: 0, ...toFailure(err) };
-      counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
-    }
-  }
-
-  const afterEachFailure = await runTeardownHooks(parentHooks.afterEach, "afterEach", path, node.location);
-  if (afterEachFailure && result.status === "passed") {
-    result = { ...result, status: "failed", ...afterEachFailure };
-    counts = { total: 1, passed: 0, failed: 1, skipped: 0 };
-  }
-
-  result = located({ ...result, durationMs: elapsedSince(start) }, node);
-  if (currentSuite !== undefined) {
-    emitMessage({ type: "test-finished", suite: currentSuite, path, result });
-  }
-  return { result, counts };
+  return node.kind === "describe" ? runDescribe(node, eachHooks, path) : runTest(node, eachHooks, path);
 }
 
-function countTests(node: TestSuiteNode): number {
-  if (node.kind === "it") return 1;
-  return (node.children ?? []).reduce((sum, child) => sum + countTests(child), 0);
+async function runDescribe(node: TestSuiteNode, eachHooks: EachHooks, path: string[]): Promise<TestResult> {
+  const { error, testsToRun } = decisionOf(node);
+  if (error !== undefined) return failedResult(node, { error }, 0);
+
+  const start = now();
+  const hooks = (testsToRun > 0 ? node.hooks : undefined) ?? NO_HOOKS;
+  const beforeAllFailure = await runBeforeAllHooks(hooks, path, node.location);
+  if (beforeAllFailure) return failedResult(node, beforeAllFailure, elapsedSince(start));
+
+  const children: TestResult[] = [];
+  for (const child of node.children ?? []) {
+    children.push(await runNode(child, addEachHooks(eachHooks, hooks), path));
+  }
+
+  const afterAllFailure = await runTeardownHooks(hooks.afterAll, "afterAll", path, node.location);
+  if (afterAllFailure) children.push({ name: "afterAll hook", status: "failed", durationMs: 0, ...afterAllFailure });
+  return describeResult(node, children, elapsedSince(start));
+}
+
+async function runTest(node: TestSuiteNode, eachHooks: EachHooks, path: string[]): Promise<TestResult> {
+  if (decisionOf(node).skipped) return skippedTest(node);
+
+  const start = now();
+  const failure =
+    (await runSetupHooks(eachHooks.beforeEach, "beforeEach", path, node.location)) ??
+    (await runStep("test", path, node.fn, effectiveTimeoutMs(node.timeoutMs), `Test "${node.name}"`, node.location));
+  const afterEachFailure = await runTeardownHooks(eachHooks.afterEach, "afterEach", path, node.location);
+  const failures = addFailure(failure, afterEachFailure, "An afterEach hook");
+
+  const result = located({ name: node.name, status: failures ? "failed" : "passed", durationMs: elapsedSince(start), ...failures }, node);
+  if (currentSuite !== undefined) emitMessage({ type: "test-finished", suite: currentSuite, path, result });
+  return result;
 }
 
 export async function runTests(
@@ -538,20 +584,19 @@ export async function runTests(
   currentSuite = undefined;
   acknowledgeSteps = options.acknowledgeSteps === true;
   timeoutFactor = options.timeoutFactor ?? 1;
+  lateRegistrations = [];
   try {
-    return await runAll(nodes, emit, options.testNamePattern);
+    return await runAll(nodes, options.testNamePattern);
   } finally {
     emitMessage = () => {};
     currentSuite = undefined;
     acknowledgeSteps = false;
     timeoutFactor = 1;
+    testsCollected = false;
   }
 }
 
-async function runAll(nodes: TestSuiteNode[], emit: (message: AgentMessage) => void, testNamePattern: string | undefined): Promise<RunSummary> {
-  const start = now();
-
-  await collectAll(nodes);
+function decideAll(nodes: TestSuiteNode[], testNamePattern: string | undefined): void {
   const anyOnly = markSubtreeHasOnly(nodes);
   // Recompute on every run since --watch reuses the registry across runs.
   if (testNamePattern === undefined) {
@@ -559,62 +604,89 @@ async function runAll(nodes: TestSuiteNode[], emit: (message: AgentMessage) => v
   } else {
     markMatchingFilter(nodes, new RegExp(testNamePattern, "i"), []);
   }
-  const rootCtx: RunCtx = { anyOnly, ancestorSkipped: false, ancestorOnly: false };
+  for (const node of nodes) decide(node, { anyOnly, ancestorSkipped: false, ancestorOnly: false });
+}
 
-  const plan: PlannedSuite[] = nodes.map((node) => ({ name: node.name, tests: countTests(node) }));
-  emit({ type: "run-started", suites: plan });
-
-  const beforeAllFailure = await runSetupHooks(rootHooks.beforeAll, "beforeAll", []);
-  if (beforeAllFailure) {
-    const testSuitesResults: TestSuiteResult[] = nodes.map((node) => {
-      emit({ type: "test-suite-started", name: node.name });
-      const testResult: TestResult = { name: node.name, status: "failed", durationMs: 0, ...beforeAllFailure };
-      const suiteResult: TestSuiteResult = { name: node.name, testResult, status: "failed" };
-      emit({ type: "test-suite-finished", name: node.name, result: suiteResult });
-      return suiteResult;
-    });
-    await runTeardownHooks(rootHooks.afterAll, "afterAll", []);
-    return { total: nodes.length, passed: 0, failed: nodes.length, skipped: 0, durationMs: elapsedSince(start), testSuitesResults };
+async function runSuite(name: string, run: () => TestResult | Promise<TestResult>): Promise<TestSuiteResult> {
+  emitMessage({ type: "test-suite-started", name });
+  currentSuite = name;
+  let testResult: TestResult;
+  try {
+    testResult = await run();
+  } catch (err) {
+    testResult = { name, status: "failed", durationMs: 0, error: serializeError(err) };
+  } finally {
+    currentSuite = undefined;
   }
+  const result: TestSuiteResult = { name, testResult, status: testResult.status };
+  emitMessage({ type: "test-suite-finished", name, result });
+  return result;
+}
 
-  const parentHooks: EachHooks = { beforeEach: rootHooks.beforeEach, afterEach: rootHooks.afterEach };
+const failedSuite = (name: string, failure: Failure): Promise<TestSuiteResult> =>
+  runSuite(name, () => ({ name, status: "failed", durationMs: 0, ...failure }));
 
-  const testSuitesResults: TestSuiteResult[] = [];
-  let counts = ZERO_COUNTS;
+// The tests of a file don't have to follow each other: a file can import another one after its first test.
+async function runFileNodes(nodes: TestSuiteNode[], runFailure: Failure | undefined): Promise<TestSuiteResult[]> {
+  const suites: TestSuiteResult[] = [];
+  const fileFailures = new Map<TestFile, Failure | undefined>();
+  const runs = (node: TestSuiteNode): boolean => decisionOf(node).testsToRun > 0;
 
-  for (const node of nodes) {
-    emit({ type: "test-suite-started", name: node.name });
-    currentSuite = node.name;
-    try {
-      const { result: testResult, counts: nodeCounts } = await runTestSuiteNode(node, parentHooks, rootCtx, []);
-      const suiteResult: TestSuiteResult = { name: node.name, testResult, status: testResult.status };
-      emit({ type: "test-suite-finished", name: node.name, result: suiteResult });
-      testSuitesResults.push(suiteResult);
-      counts = addCounts(counts, nodeCounts);
-    } catch (err) {
-      const error = serializeError(err);
-      const suiteResult: TestSuiteResult = {
-        name: node.name,
-        testResult: { name: node.name, status: "failed", durationMs: 0, error },
-        status: "failed",
-      };
-      emit({ type: "test-suite-finished", name: node.name, result: suiteResult });
-      testSuitesResults.push(suiteResult);
-      counts = addCounts(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
-    } finally {
-      currentSuite = undefined;
+  for (const [index, node] of nodes.entries()) {
+    const { file } = node;
+    const fileHooks = runs(node) && runFailure === undefined ? file?.hooks : undefined;
+    if (file && fileHooks && !fileFailures.has(file)) fileFailures.set(file, await runBeforeAllHooks(fileHooks, []));
+
+    const failure = runs(node) ? (runFailure ?? (file && fileFailures.get(file))) : undefined;
+    const start = now();
+    const eachHooks = addEachHooks(rootHooks, fileHooks ?? NO_HOOKS);
+    suites.push(await runSuite(node.name, () => (failure ? failedResult(node, failure, elapsedSince(start)) : runNode(node, eachHooks, []))));
+
+    const isLastOfFile = nodes.findLastIndex((other) => other.file === file && runs(other)) === index;
+    if (file && fileHooks && isLastOfFile && failure === undefined) {
+      const afterAllFailure = await runTeardownHooks(fileHooks.afterAll, "afterAll", []);
+      if (afterAllFailure) suites.push(await failedSuite(`afterAll hook of ${file.name}`, afterAllFailure));
     }
   }
+  return suites;
+}
 
-  const afterAllFailure = await runTeardownHooks(rootHooks.afterAll, "afterAll", []);
-  if (afterAllFailure) {
-    testSuitesResults.push({
-      name: "afterAll hook",
-      status: "failed",
-      testResult: { name: "afterAll hook", status: "failed", durationMs: 0, ...afterAllFailure },
-    });
-    counts = addCounts(counts, { total: 1, passed: 0, failed: 1, skipped: 0 });
+const NO_TEST_IN_FILE =
+  "No test was registered while the file loaded. Call describe() and it() at the top level, not in a callback such as Java.perform(), " +
+  "and use describe.skip() for tests that this target can't run.";
+
+async function runAll(registered: TestSuiteNode[], testNamePattern: string | undefined): Promise<RunSummary> {
+  const start = now();
+
+  await collectAll(registered);
+  testsCollected = true;
+  const nodes = [...registered];
+  decideAll(nodes, testNamePattern);
+
+  const plan = nodes.map((node): PlannedSuite => {
+    const { tests, skippedTests } = decisionOf(node);
+    return { name: node.name, tests, skipped: skippedTests };
+  });
+  emitMessage({ type: "run-started", suites: plan });
+
+  const hooks = nodes.some((node) => decisionOf(node).testsToRun > 0) ? rootHooks : NO_HOOKS;
+  const beforeAllFailure = await runBeforeAllHooks(hooks, []);
+  const suites = await runFileNodes(nodes, beforeAllFailure);
+
+  for (const file of testFiles) {
+    if (!file.registeredTests) suites.push(await failedSuite(file.name, { error: { message: NO_TEST_IN_FILE } }));
   }
 
-  return { ...counts, durationMs: elapsedSince(start), testSuitesResults };
+  if (beforeAllFailure === undefined) {
+    const afterAllFailure = await runTeardownHooks(hooks.afterAll, "afterAll", []);
+    if (afterAllFailure) suites.push(await failedSuite("afterAll hook", afterAllFailure));
+  }
+
+  if (lateRegistrations.length > 0) {
+    const name = "(registered too late)";
+    suites.push(await runSuite(name, () => ({ name, status: "failed", durationMs: 0, children: [...lateRegistrations] })));
+  }
+
+  const counts = suites.map(({ testResult }) => countResult(testResult!)).reduce(addCounts, NO_TESTS);
+  return { ...counts, durationMs: elapsedSince(start), testSuitesResults: suites };
 }

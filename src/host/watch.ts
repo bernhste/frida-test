@@ -1,5 +1,5 @@
 import chalk from "chalk";
-import { watch as fsWatch, realpathSync, statSync, type FSWatcher } from "node:fs";
+import { watch as fsWatch, readlinkSync, realpathSync, statSync, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { type BundleAgentOptions, bundleAgent } from "./bundler.js";
 import { collectTestSuitePaths } from "./collector.js";
@@ -23,6 +23,20 @@ function realPathOf(file: string): string {
   }
 }
 
+// Writing to a link changes the file it points to, which may not exist yet.
+function pathsOfFile(file: string): ReadonlySet<string> {
+  const paths = new Set<string>();
+  for (let next = realPathOf(file); !paths.has(next);) {
+    paths.add(next);
+    try {
+      next = realPathOf(path.resolve(path.dirname(next), readlinkSync(next)));
+    } catch {
+      break;
+    }
+  }
+  return paths;
+}
+
 function watchDirectory(dir: string, recursive: boolean, isWatched: ChangeFilter, onEvent: () => void): FSWatcher {
   const watcher = fsWatch(dir, { recursive }, (_event, filename) => {
     if (filename === null || isWatched(filename)) onEvent();
@@ -31,11 +45,11 @@ function watchDirectory(dir: string, recursive: boolean, isWatched: ChangeFilter
   return watcher;
 }
 
-function watchPath(watchedPath: string, ignoredFile: string | undefined, onEvent: () => void): FSWatcher[] {
+function watchPath(watchedPath: string, ignoredFiles: ReadonlySet<string>, onEvent: () => void): FSWatcher[] {
   const realPath = realpathSync(watchedPath);
   if (statSync(realPath).isDirectory()) {
     const isWatched: ChangeFilter = (filename) =>
-      !filename.split(path.sep).some((name) => IGNORED_DIR_NAMES.has(name)) && path.join(realPath, filename) !== ignoredFile;
+      !filename.split(path.sep).some((name) => IGNORED_DIR_NAMES.has(name)) && !ignoredFiles.has(path.join(realPath, filename));
     return [watchDirectory(watchedPath, true, isWatched, onEvent)];
   }
   // A watcher of the file itself is lost once an editor replaces the file, and one of a link's folder misses changes of its target.
@@ -55,8 +69,8 @@ export function watchPaths(paths: string[], onChange: () => void, debounceMs: nu
     }, debounceMs);
   };
 
-  const ignoredRealPath = ignoredFile === undefined ? undefined : realPathOf(ignoredFile);
-  const watchers = paths.flatMap((watchedPath) => watchPath(watchedPath, ignoredRealPath, trigger));
+  const ignoredFiles = ignoredFile === undefined ? new Set<string>() : pathsOfFile(ignoredFile);
+  const watchers = paths.flatMap((watchedPath) => watchPath(watchedPath, ignoredFiles, trigger));
 
   return {
     close(): void {

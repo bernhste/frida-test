@@ -37,7 +37,7 @@ beforeEach(async () => {
   await writeFile(join(dir, "node_modules/frida/package.json"), '{"version":"1.0.0-repository"}');
   await writeFile(join(dir, "package/node_modules/frida/package.json"), '{"version":"2.0.0-installed"}');
   await writeTool("npx", "");
-  await writeTool("npm", '[ "$FAIL" != npm ]');
+  await writeTool("npm", "");
   await writeTool("adb", "");
   await writeTool("timeout", 'shift 2; exec "$@"');
 });
@@ -86,7 +86,7 @@ describe("run-tests.sh", () => {
     expect(status).not.toBe(0);
   });
 
-  it.each(["npm", "installed-frida-test", ...CHECKS])("fails when %s fails", async (FAIL) => {
+  it.each(["installed-frida-test", ...CHECKS])("fails when %s fails", async (FAIL) => {
     const { status } = await run("run-tests.sh", ["qjs", "v8"], { FAIL });
     expect(status).not.toBe(0);
   });

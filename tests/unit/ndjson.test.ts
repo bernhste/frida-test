@@ -88,6 +88,22 @@ describe("NdjsonReporter", () => {
     expect(records().map((r) => r.text)).toEqual(["a", "\ufffd", "b"]);
   });
 
+  it("writes an incomplete character of a stream that is still open before the record that ends the run", () => {
+    for (const end of ["runEnd", "error"] as const) {
+      const { ndjson, records } = reporter();
+      ndjson.targetOutput(7, 1, Buffer.from([0x61, 0xe2]));
+      ndjson.targetOutput(8, 2, Buffer.from("whole"));
+      if (end === "runEnd") ndjson.runEnd({ total: 1, passed: 1, failed: 0, skipped: 0, durationMs: 0, testSuitesResults: [] });
+      else ndjson.error(new Error("x"));
+      expect(records().map((r) => [r.type, r.pid, r.text])).toEqual([
+        ["target-output", 7, "a"],
+        ["target-output", 8, "whole"],
+        ["target-output", 7, "\ufffd"],
+        [end === "runEnd" ? "run-end" : "error", undefined, undefined],
+      ]);
+    }
+  });
+
   it("escapes control characters in every record", () => {
     const { ndjson, records } = reporter();
     ndjson.error(new Error("no \u001b[2J\u202e"));

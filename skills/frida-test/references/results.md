@@ -4,7 +4,7 @@ Full page: [Reports](https://github.com/bernhste/frida-test/blob/main/docs/repor
 
 ## Exit Code
 
-`0`: every test passed or was skipped (also with 0 tests). `1`: a test failed, or the run itself failed (bad arguments, the target could not be attached, the `-t` timeout was hit).
+`0`: every test passed or was skipped. `1`: a test failed, or the run itself failed (bad arguments, no test file, the target could not be attached), or it was aborted (a crash, a blocked agent, `-t`). `130` or `143`: the run was interrupted by Ctrl+C or `SIGTERM`, and wrote no JSON report.
 
 ## Reporters
 
@@ -20,15 +20,13 @@ A failure of the `failures` reporter:
 
 ```text
 ❌ Network › SSL › pins the certificate (3ms)
-  Error: Expected a to be b
+  Error: Expected "a" to be "b"
   - Expected
   + Received
 
   - "b"
   + "a"
-      at AssertionError (matchers.ts:48:5)
-      at compare (matchers.ts:267:53)
-      at toBe (matchers.ts:281:7)
+      ...
       at <anonymous> (tests/network.test.ts:9:19)
   Output:
     hooking SSL_read
@@ -54,6 +52,7 @@ Summary
 - `failureReason`: `timeout`, `crashed`, or `incomplete` for a test that never ran
 - `location`: `{ file, line, column }` of the `it()` or `describe()` call
 - `output`: what the test logged, as `{ level, text }`
+- An error that starts with `Uncaught in a callback:` was thrown by a callback while this test ran, maybe one of an earlier test
 - `children`: the nested suites and tests
 
 ```sh
@@ -66,6 +65,7 @@ jq '[.. | objects | select(.status == "failed" and .error) | {name, failureReaso
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | A test or hook did not settle in time | That test fails with `failureReason: "timeout"`. The run goes on                                                      |
 | A test blocked the agent's thread     | That test fails with `failureReason: "timeout"`, every test after it is `incomplete`, the run ends with `Run aborted` |
+| The time of `-t` was over             | The test that was running fails with `failureReason: "timeout"`, the rest is `incomplete`, the run ends               |
 | The target died or detached (a crash) | That test fails with `failureReason: "crashed"` and Frida's crash summary, the rest is `incomplete`, the run ends     |
 
 After an aborted run, the first failure is the one to fix: the `incomplete` tests did not run at all. Run again with `--isolate` to get the results of the other files.

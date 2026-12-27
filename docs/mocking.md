@@ -5,7 +5,7 @@
 `frida-test` mocks and spies follow the same API shape as Jest's mock functions.
 
 - `fn(impl?)`: creates a standalone mock function, optionally backed by `impl`.
-- `spyOn(object, methodName)`: replaces `object[methodName]` with a mock that calls through to the original method by default, and can be restored later. Several spies on one method can be restored in any order.
+- `spyOn(object, methodName)`: replaces `object[methodName]` with a mock that calls through to the original method by default, and can be restored later. Restoring one of several spies on a method also removes those that were installed after it.
 
 Both forms return the same `Mock` type:
 

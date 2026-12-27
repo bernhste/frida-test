@@ -80,6 +80,8 @@ describe("Value equality", () => {
       expect(new Float32Array([0])).not.toEqual(new Float32Array([-0]));
       expect({ data: new Uint8Array([1, 2, 3]) }).toMatchObject({ data: new Uint8Array([1, 2, 3]) });
       expect({ data: new Uint8Array([1, 2, 3]) }).not.toMatchObject({ data: new Uint8Array([1, 2]) });
+      expect({ data: [1, 2] }).toMatchObject({ data: new Uint8Array([1, 2]) });
+      expect({ data: [1, 2, 3] }).not.toMatchObject({ data: new Uint8Array([1, 2]) });
     });
     it("should find pointers that are keys of a Map by their address", () => {
       const names = (first: number) =>
@@ -132,6 +134,25 @@ describe("Value equality", () => {
       expect(first).toEqual(first);
       expect(first).not.toEqual(second);
       expect(new ApiResolver("module")).not.toEqual(new ApiResolver("module"));
+    });
+    it("should compare CPU contexts by their registers", () => {
+      const [first, second] = Process.enumerateThreads().map((thread) => thread.context);
+      expect(first).toEqual(first);
+      expect(first).not.toEqual(second);
+      expect({ context: first }).not.toMatchObject({ context: second });
+      expect(first).toMatchObject({ pc: first.pc, sp: first.sp });
+      expect(() => expect(first).toEqual(second)).toThrow(/pc: ptr\(/);
+    });
+    // An iPhone without a jailbreak doesn't let Interceptor change code.
+    const itIntercepts = Process.codeSigningPolicy === "required" ? it.skip : it;
+    itIntercepts("should take a listener of Interceptor as equal only to itself", () => {
+      const attach = () => Interceptor.attach(new NativeCallback(() => {}, "void", []), () => {});
+      const [first, second] = [attach(), attach()];
+      expect(first).toEqual(first);
+      expect(first).not.toEqual(second);
+      expect({ first }).not.toMatchObject({ first: second });
+      first.detach();
+      second.detach();
     });
     it("should take instances of a class of the project as equal", () => {
       class Empty {}

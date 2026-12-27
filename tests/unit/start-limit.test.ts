@@ -83,4 +83,22 @@ describe("StartLimit", () => {
     await failure;
     expect(undo).toHaveBeenCalledWith(42);
   });
+
+  it("cancels a call only after it was undone, as cancelling can hide what the call did", async () => {
+    const { limit, cancel, interruption } = setup(60);
+    const undone = Promise.withResolvers<void>();
+    const failure = expect(
+      limit.run(
+        "Spawning",
+        async () => await new Promise<number>((resolve) => setTimeout(() => resolve(42), 1000)),
+        () => undone.promise,
+      ),
+    ).rejects.toThrow("Interrupted");
+    interruption.abort(new Error("Interrupted"));
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(cancel).not.toHaveBeenCalled();
+    undone.resolve();
+    await failure;
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
 });

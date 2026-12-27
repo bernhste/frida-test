@@ -61,8 +61,20 @@ describe("Interruption", () => {
     const { interruption, exitNow } = setup();
     interruption.onOutputError(new Error("write EPIPE"));
     interruption.onOutputError(new Error("write EPIPE"));
-    expect(interruption.reason).toMatchObject({ message: "Can't write to stdout: write EPIPE", exitCode: 1 });
+    expect(interruption.reason).toMatchObject({ message: "Can't write to stdout: write EPIPE", exitCode: 1, canBeReported: false });
     expect(console.error).toHaveBeenCalledTimes(1);
     expect(exitNow).not.toHaveBeenCalled();
+  });
+
+  it("aborts on an error that nothing caught, also in watch mode, and leaves the exit code of an earlier signal", () => {
+    const { interruption } = setup();
+    interruption.stopWatching = () => {};
+    interruption.onUnexpectedError(new RangeError("Maximum call stack size exceeded"));
+    expect(interruption.reason).toMatchObject({ message: "Unexpected error: Maximum call stack size exceeded", exitCode: 1, canBeReported: true });
+
+    const interrupted = setup().interruption;
+    interrupted.onSignal("SIGTERM");
+    interrupted.onUnexpectedError(new Error("late"));
+    expect(interrupted.reason?.exitCode).toBe(143);
   });
 });

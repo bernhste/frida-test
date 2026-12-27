@@ -106,6 +106,7 @@ function startCli(args) {
 function assertReportsLoadError(output) {
   assert.ok(output.includes(LOAD_ERROR), `expected the output to contain "${LOAD_ERROR}"`);
   assert.match(output, /loadError\.test\.ts:\d+/, "expected the stack to name the suite file and line that threw");
+  assert.doesNotMatch(output, /[( ]\.\.\/\S*:\d+/, "expected paths that are relative to the current directory");
   assert.ok(!output.includes(HIDDEN_ERROR), `expected the output not to contain "${HIDDEN_ERROR}"`);
 }
 

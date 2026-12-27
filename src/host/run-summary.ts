@@ -16,6 +16,14 @@ export function mergeRunSummaries(summaries: RunSummary[]): RunSummary {
   return merged;
 }
 
+// How many tests the file has isn't known, so it counts as one.
+export function notRunFileSummary(name: string, reason: Error): RunSummary {
+  const summary = failedFileSummary(name, new Error(`Not run: ${reason.message}`));
+  const [{ testResult }] = summary.testSuitesResults;
+  if (testResult !== undefined) testResult.failureReason = "incomplete";
+  return { ...summary, incomplete: 1, aborted: { reason: "timeout", message: reason.message } };
+}
+
 export function failedFileSummary(name: string, error: unknown, durationMs: number = 0): RunSummary {
   const message = escapeControlChars(error instanceof Error ? error.message : String(error));
   const suite: TestSuiteResult = {

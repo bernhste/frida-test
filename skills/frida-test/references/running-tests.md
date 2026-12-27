@@ -45,7 +45,7 @@ FRIDA_DEVICE=emulator-5554 frida-test -f org.owasp.mastestapp ./tests/android
 | `--pause`             | Keep the spawned target paused until a test calls `fridaTest.resume()` (needs `-f`)                     |
 | `--runtime <qjs\|v8>` | The JavaScript runtime of the agent (default: QuickJS)                                                  |
 | `-d <s>`              | Wait this many seconds (e.g. `0.5`) before the tests start. A last resort: prefer a wait in `beforeAll` |
-| `-t <s>`              | Abort the run after this many seconds (default: `600`)                                                  |
+| `-t <s>`              | Abort the run after this many seconds and report what ran (default: `600`)                              |
 | `--timeout-factor 4`  | Multiply the timeouts of all tests and hooks on a slow machine. Also `FRIDA_TEST_TIMEOUT_FACTOR=4`      |
 | `--kill-on-exit`      | Kill the spawned target when the run is over                                                            |
 | `-w`                  | Watch mode: re-run on changes in the same process. Runs until stopped, so not for a run you wait for    |
@@ -60,7 +60,8 @@ By default all files run in one agent in one process: a file that throws while i
 - **The device or target is not found:** check with Frida's own tools (`frida-ls-devices`, `frida-ps -U -ai`) that the device is there and that the identifier is right.
 - **A test file does not compile or load:** the error is printed to stderr and the exit code is `1`. With `--isolate` it is a failed suite named after the file, and the other files still run.
 - **No `*.test.ts` file below the given directories:** the run fails with exit code `1`.
-- **0 tests ran, exit code `0`:** `-g` matches nothing, or the files registered no tests while they loaded, e.g. because `describe()` is inside `Java.perform()`.
+- **`No test ran`, exit code `0`:** every test was skipped, e.g. because `-g` matches nothing.
+- **`The tests import files from outside the project`:** they would be copied to the target. Move them into the project, or allow their folder with `--allow-imports-from <dir>`.
 - Add `-v` for verbose logging.
 
 ## Compiling Only

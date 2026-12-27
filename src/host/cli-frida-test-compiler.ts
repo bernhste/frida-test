@@ -5,6 +5,7 @@ import { bundleAgent } from "./bundler.js";
 import { CliError } from "./cli-options.js";
 import { collectTestSuitePaths } from "./collector.js";
 import { logger } from "./logger.js";
+import { refuseLinkOutOfProject } from "./project-files.js";
 import { fridaTestVersion } from "./version.js";
 
 const usage = `
@@ -13,6 +14,7 @@ const usage = `
   Options:
     -o, --output <path>             Path of the output file for the compiled agent bundle (default: stdout)
     -k, --keep-bundle               Keep the generated agent bundle in .frida-test-cache/
+    --allow-imports-from <dir>      Allow test files to import files from this folder outside the project (may be used multiple times)
     -h, --help                      Show this help message
     --version                       Show the version of frida-test
 `;
@@ -23,10 +25,12 @@ function fail(message: string): never {
 
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
+    args: process.argv.slice(2),
     allowPositionals: true,
     options: {
       output: { type: "string", short: "o" },
       "keep-bundle": { type: "boolean", short: "k", default: false },
+      "allow-imports-from": { type: "string", multiple: true, default: [] },
       help: { type: "boolean", short: "h", default: false },
       version: { type: "boolean", default: false },
     },
@@ -45,11 +49,14 @@ async function main(): Promise<void> {
     fail("Missing required argument <path>...");
   }
 
+  if (values.output) refuseLinkOutOfProject(values.output);
+
   const testSuitePaths = await collectTestSuitePaths(positionals);
 
-  const bundle = await bundleAgent(testSuitePaths, { keep: values["keep-bundle"] });
+  const bundle = await bundleAgent(testSuitePaths, { keep: values["keep-bundle"], allowImportsFrom: values["allow-imports-from"] });
 
   if (values.output) {
+    refuseLinkOutOfProject(values.output);
     await writeFile(values.output, bundle, "utf8");
   } else {
     console.log(bundle);

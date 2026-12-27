@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@jest/globals";
+import { describe, expect, it, jest } from "@jest/globals";
 import { AssertionError, createMatcher } from "../../src/agent-runtime/matchers.js";
 import { fn } from "../../src/agent-runtime/mock.js";
 import { createExpectMatcher } from "../../src/agent-runtime/modifiers.js";
@@ -57,9 +57,12 @@ describe("matcher messages", () => {
     expect(messageOf(() => createMatcher<object>({}).toMatchObject({ name: undefined }))).toContain("name: undefined");
   });
 
-  it("print primitives as before", () => {
+  it("print primitives, strings in quotes", () => {
     expect(messageOf(() => createMatcher(1).toBe(2))).toBe("Expected 1 to be 2");
-    expect(messageOf(() => createMatcher<unknown>("a").toBeNull())).toBe("Expected a to be null");
+    expect(messageOf(() => createMatcher<unknown>("a").toBeNull())).toBe('Expected "a" to be null');
+    expect(messageOf(() => createMatcher<unknown>("1").toBe(1))).toBe('Expected "1" to be 1');
+    expect(messageOf(() => createMatcher("a", true).toBe("a"))).toBe('Expected "a" not to be "a"');
+    expect(messageOf(() => createMatcher("a").toHaveLength("1" as unknown as number))).toBe('Expected "a" to have length "1" but got 1');
     expect(messageOf(() => createMatcher("abc").toHaveLength(2))).toBe('Expected "abc" to have length 2 but got 3');
     expect(messageOf(() => createMatcher(["a"]).toContain("b"))).toBe('Expected [\n  "a",\n] to contain "b"');
   });
@@ -182,6 +185,20 @@ describe("deep comparison", () => {
     expect(equals(Object.assign(new Uint8Array([1]), { extra: 1 }), new Uint8Array([1]))).toBe(false);
   });
 
+  it("compares only the items of an expected typed array in toMatchObject, as Jest does", () => {
+    expect(matches({ data: [1, 2] }, { data: new Uint8Array([1, 2]) })).toBe(true);
+    expect(matches({ data: new Int8Array([1, 2]) }, { data: new Uint8Array([1, 2]) })).toBe(true);
+    expect(matches([NaN], new Float64Array([NaN]))).toBe(true);
+    expect(matches({ data: [1, 2, 3] }, { data: new Uint8Array([1, 2]) })).toBe(false);
+    expect(matches({ data: [1, 3] }, { data: new Uint8Array([1, 2]) })).toBe(false);
+    expect(matches({ data: ["1"] }, { data: new Uint8Array([1]) })).toBe(false);
+    expect(matches({ data: { 0: 1, length: 1 } }, { data: new Uint8Array([1]) })).toBe(false);
+    expect(matches({ data: new Uint8Array([1]) }, { data: [1] })).toBe(false);
+    const named = Object.assign(new Uint8Array([1]), { unit: "kB" });
+    expect(matches([1], named)).toBe(false);
+    expect(matches(named, new Uint8Array([1]))).toBe(true);
+  });
+
   it("compares boxed primitives and shared memory by value", () => {
     expect(equals(Object(1), Object(1))).toBe(true);
     expect(equals(Object(1), Object(2))).toBe(false);
@@ -189,6 +206,13 @@ describe("deep comparison", () => {
     expect(matches({ n: Object(1) }, { n: Object(2) })).toBe(false);
     expect(equals(new SharedArrayBuffer(1), new SharedArrayBuffer(1))).toBe(true);
     expect(equals(new SharedArrayBuffer(1), new SharedArrayBuffer(2))).toBe(false);
+    const shared = (byte: number): SharedArrayBuffer => {
+      const buffer = new SharedArrayBuffer(1);
+      new Uint8Array(buffer)[0] = byte;
+      return buffer;
+    };
+    expect(matches({ memory: shared(1) }, { memory: shared(1) })).toBe(true);
+    expect(matches({ memory: shared(1) }, { memory: shared(2) })).toBe(false);
   });
 
   it("takes objects without keys as equal, as Jest does, unless they are of a class of Frida", () => {
@@ -196,10 +220,62 @@ describe("deep comparison", () => {
     class Items extends Array {}
     const iterator = (): object => [][Symbol.iterator]();
     const promise = (): object => Promise.resolve(1);
+    const generator = (): object => (function* () {})();
+    const asyncGenerator = (): object => (async function* () {})();
+    expect(equals(generator(), generator())).toBe(true);
+    expect(equals(asyncGenerator(), asyncGenerator())).toBe(true);
+    expect(equals(new TypeError("a"), new TypeError("a"))).toBe(true);
     for (const make of [() => ({}), () => Object.create(null), () => new Empty(), () => new Items(), () => new Uint8Array(0), iterator, promise]) {
       expect(equals(make(), make())).toBe(true);
     }
     expect(matches({ a: 1 }, new Empty())).toBe(true);
+  });
+
+  it("takes objects that don't show their state as equal only to themselves", async () => {
+    // Stands for ModuleMap, a class of Frida on globalThis, and for the class of a listener, which isn't.
+    class ModuleMap {}
+    const listenerPrototype = { detach: Math.max };
+    const make = [() => new ModuleMap(), () => Object.create(listenerPrototype) as object];
+    const globals = globalThis as { ModuleMap?: unknown };
+    globals.ModuleMap = ModuleMap;
+    try {
+      jest.resetModules();
+      const loaded = await import("../../src/agent-runtime/matchers.js");
+      for (const create of make) {
+        const [a, b] = [create(), create()];
+        loaded.createMatcher(a).toEqual(a);
+        loaded.createMatcher(a, true).toEqual(b);
+        loaded.createMatcher({ a }).toMatchObject({ a });
+        loaded.createMatcher({ a }, true).toMatchObject({ a: b });
+      }
+    } finally {
+      delete globals.ModuleMap;
+    }
+  });
+
+  it("compares CPU contexts by their registers, which are native getters on QuickJS", () => {
+    // A bound function is native for the engine.
+    const context = (registers: Record<string, number>): object =>
+      Object.create(
+        Object.defineProperties(
+          { toJSON: (() => {}).bind(null) },
+          Object.fromEntries(Object.entries(registers).map(([name, value]) => [name, { get: (() => value).bind(null) }])),
+        ),
+      ) as object;
+    expect(equals(context({ pc: 1, sp: 2, x0: 3 }), context({ pc: 1, sp: 2, x0: 3 }))).toBe(true);
+    expect(equals(context({ pc: 1, sp: 2, x0: 3 }), context({ pc: 1, sp: 2, x0: 4 }))).toBe(false);
+    expect(matches({ c: context({ pc: 1, sp: 2 }) }, { c: context({ pc: 1, sp: 3 }) })).toBe(false);
+    expect(matches(context({ pc: 1, sp: 2 }), { pc: 1 })).toBe(true);
+    expect(messageOf(() => createMatcher(context({ pc: 1, sp: 2 })).toBeNull())).toBe("Expected CpuContext {\n  pc: 1,\n  sp: 2,\n} to be null");
+    class Registers {
+      get pc(): number {
+        return 1;
+      }
+      get sp(): number {
+        return 2;
+      }
+    }
+    expect(messageOf(() => createMatcher(new Registers()).toBeNull())).toBe("Expected Registers {} to be null");
   });
 
   it("compares symbol keys, and own keys named like inherited ones", () => {
@@ -236,6 +312,19 @@ describe("deep comparison", () => {
     expect(matches(new Point(), { x: 1 })).toBe(true);
     expect(matches(new Point(), { x: 2 })).toBe(false);
     expect(matches(new Point(), { y: undefined })).toBe(false);
+    class Named extends Point {
+      toString(): string {
+        return "named";
+      }
+    }
+    expect(matches(new Named(), { x: 1, toString: Named.prototype.toString })).toBe(true);
+  });
+
+  it("doesn't find in toMatchObject what every object has", () => {
+    expect(matches({}, { toString: Object.prototype.toString })).toBe(false);
+    expect(matches([], { constructor: Array })).toBe(true);
+    expect(matches({}, { constructor: Object })).toBe(false);
+    expect(matches({ toString: 1 }, { toString: 1 })).toBe(true);
   });
 
   it("compares circular and shared values, and nothing that rests on a comparison that failed", () => {
@@ -250,6 +339,8 @@ describe("deep comparison", () => {
     // The Set compares first with second, whose inner objects are only equal if first and second are.
     const [first, second] = [ring(1), ring(2)];
     expect(equals([new Set([first, ring(2)]), first.inner], [new Set([second, ring(1)]), second.inner])).toBe(false);
+    expect(matches(ring(1), ring(1))).toBe(true);
+    expect(matches(ring(1), ring(2))).toBe(false);
   });
 
   it("compares an object shared by many properties once", () => {
@@ -296,6 +387,19 @@ describe("other matchers", () => {
     expect(() => createMatcher("abc", true).toHaveProperty("length")).toThrow(AssertionError);
     createMatcher({ a: { "007": 1 } }).toHaveProperty("a.007", 1);
     createMatcher({ a: [5, 6] }).toHaveProperty("a.1", 6);
+  });
+});
+
+describe("expect()", () => {
+  // What a compiler makes of an object literal with a spread for a target below ES2018.
+  it("has not, resolves and rejects as properties that nothing reads while it is created", () => {
+    const matcher = createExpectMatcher(1);
+    for (const key of ["not", "resolves", "rejects"] as const) {
+      expect(Object.getOwnPropertyDescriptor(matcher, key)).toMatchObject({ enumerable: false, get: expect.any(Function) });
+    }
+    expect(Object.assign({}, matcher)).not.toHaveProperty("not");
+    matcher.not.toBe(2);
+    matcher.not.not.toBe(1);
   });
 });
 

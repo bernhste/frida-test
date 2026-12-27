@@ -25,13 +25,13 @@ npm run build
 
 ## 2. Offline Bundle & Type Verification (No Device Required)
 
-When no Android device or `frida-server` is running, validate `src/agent-runtime/` and all `*.test.ts` suites by compiling the agent bundle directly:
+When no Android device or `frida-server` is running, compile the agent bundle with all `*.test.ts` suites directly:
 
 ```sh
 node ./bin/frida-test-compile.js ./tests/integration/suites -o /tmp/frida-test-agent.js
 ```
 
-This runs `src/host/collector.ts` and `src/host/bundler.ts` (`frida-compile` + TypeScript typechecking) end-to-end.
+This runs `src/host/collector.ts` and `src/host/bundler.ts` end-to-end and type checks the suites. The agent runtime is type checked by `npm run check -- typecheck-agent`.
 
 ## 3. Running Against a Target
 

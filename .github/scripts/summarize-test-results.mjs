@@ -42,27 +42,41 @@ function collectTests(report) {
   return tests;
 }
 
-function countTests(result) {
-  return result.children ? result.children.reduce((count, child) => count + countTests(child), 0) : 1;
+const FAILED_WITH_PARENT = /^parent suite "[^]*" failed before this test could run$/;
+
+const failedWithParent = (result) => FAILED_WITH_PARENT.test(result.error?.message ?? "");
+
+function failedLeaves(result) {
+  if (result.children?.length) {
+    return result.children.flatMap(failedLeaves);
+  }
+  return result.status === "failed" ? [result] : [];
 }
 
 function collectFailures(report) {
   const failures = [];
-  const walk = (path, result) => {
-    // A describe() with an error of its own stands for its tests, which all carry the same generated error.
-    if (result.children?.length && !result.error) {
-      for (const child of result.children.filter((entry) => entry.status === "failed")) {
-        walk([...path, child.name], child);
-      }
+  // A describe() with an error of its own stands for its tests, which all carry the same generated error, but not for its hooks.
+  const walk = (path, result, parentFailed = false) => {
+    const children = result.children ?? [];
+    const failedWithIt = failedLeaves(result).filter(failedWithParent);
+    const hasOnlyThese = !children.length || !result.error;
+    if (parentFailed && hasOnlyThese && failedWithIt.length === failedLeaves(result).length) {
       return;
     }
-    const failedWithIt = result.children?.length ? `${countTests(result)} test(s) of it failed with it` : "";
-    failures.push({
-      path,
-      message: [failureText(result), failedWithIt].filter(Boolean).join("\n"),
-      location: result.location,
-      output: (result.output ?? []).map((entry) => `${entry.level}: ${entry.text}`).join("\n"),
-    });
+    const failedItself = !children.length || Boolean(result.error);
+    if (failedItself) {
+      failures.push({
+        path,
+        message: [failureText(result), children.length && failedWithIt.length ? `${failedWithIt.length} test(s) of it failed with it` : ""]
+          .filter(Boolean)
+          .join("\n"),
+        location: result.location,
+        output: (result.output ?? []).map((entry) => `${entry.level}: ${entry.text}`).join("\n"),
+      });
+    }
+    for (const child of children.filter((entry) => entry.status === "failed")) {
+      walk([...path, child.name], child, parentFailed || failedItself);
+    }
   };
   for (const suite of (report.testSuitesResults ?? []).filter((entry) => entry.status === "failed")) {
     const found = failures.length;

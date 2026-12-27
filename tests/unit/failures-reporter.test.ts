@@ -168,6 +168,41 @@ describe("the failures reporter", () => {
     );
   });
 
+  it("counts only the tests that failed with their describe, and prints its failed hooks as well", () => {
+    const notRun = {
+      name: "reads",
+      status: "failed" as const,
+      durationMs: 0,
+      error: { message: 'parent suite "db" failed before this test could run' },
+    };
+    printSuiteFailures({
+      name: "db",
+      status: "failed",
+      testResult: {
+        name: "db",
+        status: "failed",
+        durationMs: 4,
+        error: { message: "no connection" },
+        children: [
+          notRun,
+          { name: "later", status: "skipped", durationMs: 0 },
+          { name: "afterAll hook", status: "failed", durationMs: 0, error: { message: "Uncaught in a callback: gone" } },
+        ],
+      },
+    });
+    expect(out(log)).toBe(
+      [
+        `${FAILED} db (4ms)`,
+        "  Error: no connection",
+        "  1 test(s) of it failed with it",
+        "",
+        `${FAILED} db \u203a afterAll hook (0ms)`,
+        "  Error: Uncaught in a callback: gone",
+        "",
+      ].join("\n"),
+    );
+  });
+
   it("prints a failed afterAll hook and a failed root hook", () => {
     printSuiteFailures({
       name: "s",
@@ -282,7 +317,7 @@ describe("the failures reporter", () => {
   it("does not let a failed suite without a failed test pass silently", () => {
     printSuiteFailures({ name: "odd", status: "failed", testResult: { name: "odd", status: "failed", durationMs: 0, children: [] } });
     printSuiteFailures({ name: "empty", status: "failed" });
-    expect(out(log)).toBe([`${FAILED} Test suite "odd" failed`, "", `${FAILED} Test suite "empty" failed`, ""].join("\n"));
+    expect(out(log)).toBe([`${FAILED} odd (0ms)`, "", `${FAILED} Test suite "empty" failed`, ""].join("\n"));
     expect(out(err)).toContain('No results for test suite "empty".');
   });
 

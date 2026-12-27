@@ -28,7 +28,7 @@ export function formatError(error: TestError, indent: string): string[] {
   }
   const frames = error.stack ? safe(stackFrames(error.stack, error.message)) : "";
   if (frames) {
-    lines.push(`${indent}${frames.replace(/\n/g, `\n${indent}`)}`);
+    lines.push(`${indent}${frames.replace(/\n(?!\n|$)/g, `\n${indent}`)}`);
   }
   return lines;
 }

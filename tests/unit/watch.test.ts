@@ -72,6 +72,21 @@ describe("watchPaths", () => {
     }
   });
 
+  it.each([true, false])("ignores a report behind a link inside the watched folder (it exists: %s)", async (exists) => {
+    await mkdir(join(root, "out"));
+    if (exists) await writeFile(join(root, "out", "real.json"), "{}");
+    await symlink(join("out", "real.json"), join(root, "report.json"));
+    const onChange = jest.fn();
+    const handle = watchPaths([root], onChange, 50, join(root, "report.json"));
+    try {
+      await writeFile(join(root, "report.json"), "{ }");
+      await waitFor(300);
+      expect(onChange).not.toHaveBeenCalled();
+    } finally {
+      handle.close();
+    }
+  });
+
   it("watches a folder inside of an ignored one when it is given", async () => {
     const dir = join(root, "node_modules", "pkg");
     await mkdir(dir, { recursive: true });
@@ -379,5 +394,59 @@ describe("startWatchLoop", () => {
       jest.dontMock("../../src/host/bundler.js");
       jest.dontMock("../../src/host/collector.js");
     }
+  });
+
+  describe("around a cycle", () => {
+    async function change(options: { reload?: () => Promise<void>; signal?: AbortSignal } = {}) {
+      jest.resetModules();
+      jest.doMock("../../src/host/bundler.js", () => ({ bundleAgent: async () => "BUNDLE2" }));
+      jest.doMock("../../src/host/collector.js", () => ({ collectTestSuitePaths: async () => [join(root, "a.test.ts")] }));
+      const { startWatchLoop } = require("../../src/host/watch.js") as typeof import("../../src/host/watch.js");
+      const calls: string[] = [];
+      const runner = {
+        isInitialized: true,
+        reload: async () => {
+          calls.push("reload");
+          await options.reload?.();
+        },
+        resumePausedTarget: async () => void calls.push("resume"),
+      };
+      const loop = startWatchLoop({
+        srcPaths: [root],
+        runner: runner as never,
+        bundleOptions: {},
+        runAndReport: async () => void calls.push("run"),
+        beforeRun: async () => void calls.push("beforeRun"),
+        debounceMs: 20,
+        ...(options.signal !== undefined && { signal: options.signal }),
+      });
+      try {
+        await writeFile(join(root, "a.test.ts"), "2");
+        await waitFor(300);
+      } finally {
+        await loop.stop();
+        jest.dontMock("../../src/host/bundler.js");
+        jest.dontMock("../../src/host/collector.js");
+      }
+      return calls;
+    }
+
+    it("prepares each run before it starts, e.g. removes the earlier report", async () => {
+      expect(await change()).toEqual(["beforeRun", "reload", "run"]);
+    });
+
+    it("resumes a paused target after a cycle that failed", async () => {
+      expect(await change({ reload: () => Promise.reject(new Error("boom")) })).toEqual(["beforeRun", "reload", "resume"]);
+    });
+
+    it("reports nothing about a cycle that ended because of an interruption", async () => {
+      const interruption = new AbortController();
+      const reload = async () => {
+        interruption.abort(new Error("Interrupted"));
+        throw new Error("Interrupted");
+      };
+      expect(await change({ reload, signal: interruption.signal })).toEqual(["beforeRun", "reload"]);
+      expect(console.error).not.toHaveBeenCalled();
+    });
   });
 });

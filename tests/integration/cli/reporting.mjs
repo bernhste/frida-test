@@ -11,6 +11,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const cliPath = process.env.FRIDA_TEST_CLI ?? path.join(repoRoot, "bin", "frida-test.js");
 const fixture = path.join("tests", "integration", "cli", "fixtures", "reporting", "reporting.test.ts");
 const timeoutFactorDir = path.join("tests", "integration", "cli", "fixtures", "timeout-factor");
+const callbackErrors = path.join("tests", "integration", "cli", "fixtures", "callback-errors", "callbackErrors.test.ts");
 const targetArgs = process.argv.slice(2);
 const RUN_TIMEOUT_MS = 120_000;
 
@@ -167,6 +168,56 @@ const cases = [
         stdout,
         /^Summary\n {2}Suites: {3}1 passed, 2 skipped, 3 total\n {2}Tests: {4}1 passed, 3 skipped, 4 total\n {2}Duration: [\d.]+m?s\n\n PASS {2}All tests passed\n\n$/,
       );
+    },
+  ],
+  [
+    "an error in a callback fails the test or hook that was running, in every report",
+    async () => {
+      const { code, stdout, report } = await runCli([callbackErrors, "--reporter", "ndjson"]);
+      assert.equal(code, 1);
+      assert.deepEqual([report.total, report.passed, report.failed], [6, 1, 5]);
+      const failures = {
+        "Callbacks › beforeAll hook": "Uncaught in a callback: in beforeAll",
+        "Callbacks › passes on its own": "Uncaught in a callback: in the test",
+        "Callbacks › fails on its own": "Expected 1 to be 2",
+        "Callbacks › calls a NativeCallback that throws": "Uncaught in a callback: in a NativeCallback",
+        "afterAll hook": "Uncaught in a callback: in the top-level afterAll",
+      };
+      const records = stdout
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line));
+      const failed = records.filter((record) => record.type === "test" && record.status === "failed");
+      assert.deepEqual(new Map(failed.map((record) => [record.path.join(" › "), record.error.message])), new Map(Object.entries(failures)));
+      assert.equal(records.at(-1).failed, 5);
+      assert.deepEqual(
+        report.testSuitesResults.map((suite) => [suite.name, suite.status]),
+        [
+          ["Callbacks", "failed"],
+          ["afterAll hook", "failed"],
+        ],
+      );
+      const frame = `${callbackErrors}:5:`;
+      const { error } = findTest(report, "passes on its own");
+      assert.ok(error.stack.includes(frame), `error.stack:\n${error.stack}`);
+      const both = findTest(report, "fails on its own").error;
+      assert.equal(both.matcher, "toBe");
+      assert.match(both.stack, /Expected 1 to be 2[^]*\n\nError: Uncaught in a callback: besides the failure\n/);
+
+      const { stdout: printed } = await runCli([callbackErrors, "--reporter", "failures"]);
+      for (const [name, message] of Object.entries(failures)) {
+        assert.ok(new RegExp(`^❌ ${name} \\(\\d+ms\\)\n {2}Error: ${message}$`, "m").test(printed), `${name} is printed with its error`);
+      }
+      assert.match(printed, /\n FAIL {2}5 test\(s\) failed\n\n$/);
+    },
+  ],
+  [
+    "a run in which -g skips everything passes, but doesn't say that tests passed",
+    async () => {
+      const { code, stdout, report } = await runCli([fixture, "-g", "no test has this name"]);
+      assert.equal(code, 0);
+      assert.deepEqual([report.total, report.skipped], [4, 4]);
+      assert.match(stdout, /\n SKIP {2}No test ran, 4 skipped\n\n$/);
     },
   ],
   [

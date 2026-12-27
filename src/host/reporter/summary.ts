@@ -1,4 +1,5 @@
 import chalk from "chalk";
+import { exitCodeFor } from "../exit-code.js";
 import type { RunSummary } from "../protocol.js";
 import { escapeControlChars as safe } from "../sanitize.js";
 import { STATUS_SYMBOLS } from "./console.js";
@@ -14,6 +15,16 @@ function formatCount(passed: number, failed: number, skipped: number, total: num
   if (skipped > 0) parts.push(chalk.yellow(`${skipped} skipped`));
   parts.push(`${total} total`);
   return parts.join(", ");
+}
+
+function formatVerdict(summary: RunSummary): string {
+  const { passed, failed, skipped, aborted } = summary;
+  if (exitCodeFor(summary) !== 0) {
+    const reason = failed > 0 ? `${failed} test(s) failed` : aborted !== undefined ? "The run was aborted" : "No test ran";
+    return `${chalk.bgRed.black.bold(" FAIL ")} ${chalk.red(reason)}`;
+  }
+  if (passed === 0) return `${chalk.bgYellow.black.bold(" SKIP ")} ${chalk.yellow(`No test ran, ${skipped} skipped`)}`;
+  return `${chalk.bgGreen.black.bold(" PASS ")} ${chalk.green("All tests passed")}`;
 }
 
 export interface SummaryOptions {
@@ -55,8 +66,6 @@ export function printSummary(summary: RunSummary, { failuresOnly = false }: Summ
   console.log(`  Duration: ${formatDuration(durationMs)}`);
   console.log();
 
-  const badge = failed > 0 ? chalk.bgRed.black.bold(" FAIL ") : chalk.bgGreen.black.bold(" PASS ");
-  const tail = failed > 0 ? chalk.red(`${failed} test(s) failed`) : chalk.green("All tests passed");
-  console.log(`${badge} ${tail}`);
+  console.log(formatVerdict(summary));
   console.log();
 }

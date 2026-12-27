@@ -1,5 +1,6 @@
 import type { Cancellable, Crash, Device, LogLevel, Message, Script, ScriptRuntime, Session, SessionDetachReason, SessionOptions } from "frida";
 import { getProjectRoot } from "./bundler.js";
+import { callbackError } from "./callback-errors.js";
 import { logger } from "./logger.js";
 import type {
   AgentMessage,
@@ -15,11 +16,12 @@ import type {
 } from "./protocol.js";
 import { isAgentMessage, isAgentMessageType, isRunSummary } from "./protocol.js";
 import { printTestSuiteResult } from "./reporter/console.js";
+import { addCounts, countSuites, didRun, leavesOf } from "./result-tree.js";
 import { RunTracker } from "./run-tracker.js";
 import { escapeControlChars, escapeControlCharsDeep } from "./sanitize.js";
 import { UNLIMITED_START, settlesWithin, type StartGuard } from "./start-limit.js";
 import type { Target } from "./target.js";
-import { resolveLocation, resolveLocations, TestOutputCollector, type OutputCursor } from "./test-output.js";
+import { resolveLocation, resolveLocations, resolveStack, TestOutputCollector, type OutputCursor } from "./test-output.js";
 
 export type AgentRuntime = "qjs" | "v8";
 
@@ -53,6 +55,20 @@ const UNLOAD_TIMEOUT_MS = 30_000;
 // Node's setTimeout overflows past 2^31 - 1 ms.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
+interface ActiveRun {
+  tracker: RunTracker;
+  abort: (aborted: AbortedAgent) => void;
+  fail: (error: Error) => void;
+  output: TestOutputCollector;
+  printed: OutputCursor;
+  reported: ReportedTests;
+}
+
+interface AbortedAgent {
+  abort: RunAbort;
+  agent: "blocked" | "gone" | "running";
+}
+
 export class TestRunner {
   private session?: Session;
   private script?: Script;
@@ -61,13 +77,9 @@ export class TestRunner {
   private readonly results: TestSuiteResult[] = [];
   private fatalError?: Error;
   private resumed = false;
-  private activeRun?: {
-    tracker: RunTracker;
-    abort: (abort: RunAbort) => void;
-    output: TestOutputCollector;
-    printed: OutputCursor;
-    reported: ReportedTests;
-  };
+  private activeRun?: ActiveRun;
+  // The agent goes on with its tests after a run that -t ended.
+  private ignoresAgent = false;
   private watchdog?: ReturnType<typeof setTimeout>;
   private crashReportTimer?: ReturnType<typeof setTimeout>;
   private lost = false;
@@ -105,13 +117,10 @@ export class TestRunner {
       ),
     );
     this.script = script;
-    script.message.connect((message, data) => this.onMessage(script, message, data));
+    this.ignoresAgent = false;
+    script.message.connect((message) => this.handleAgentData(() => this.onMessage(script, message)));
     const printLog = script.logHandler;
-    script.logHandler = (level: LogLevel, text: string): void => {
-      const safeText = escapeControlChars(text);
-      this.onLog(level, safeText);
-      if (this.options.printOutput !== false) printLog(level, safeText);
-    };
+    script.logHandler = (level: unknown, text: unknown): void => this.handleAgentData(() => this.onLogMessage(level, text, printLog));
     script.destroyed.connect(() => {
       if (this.unloadedScripts.has(script)) return;
       this.scriptDestroyed = true;
@@ -119,7 +128,7 @@ export class TestRunner {
       if (pendingStart !== undefined) setTimeout(() => pendingStart.reject(this.goneError()), DETACH_REPORT_WAIT_MS);
       if (this.activeRun && this.crashReportTimer === undefined) {
         this.crashReportTimer = setTimeout(
-          () => this.abortRun({ reason: "crashed", message: "the agent script was destroyed while the test ran" }),
+          () => this.abortRun({ reason: "crashed", message: "the agent script was destroyed while the test ran" }, "gone"),
           DETACH_REPORT_WAIT_MS,
         );
       }
@@ -229,7 +238,8 @@ export class TestRunner {
     this.results.length = 0;
   }
 
-  async runTests(): Promise<RunSummary> {
+  // A run that is still going on when the time limit fires ends as an aborted one.
+  async runTests(timeLimit?: AbortSignal): Promise<RunSummary> {
     if (!this.initialized) {
       throw new Error("TestRunner not initialized; call initialize() first");
     }
@@ -242,51 +252,84 @@ export class TestRunner {
 
     const tracker = new RunTracker();
     const output = new TestOutputCollector();
-    const aborted = new Promise<RunAbort>((resolve) => {
-      this.activeRun = { tracker, abort: resolve, output, printed: output.cursor(), reported: new ReportedTests() };
-    });
+    const aborted = Promise.withResolvers<AbortedAgent>();
+    const failed = Promise.withResolvers<never>();
+    const run: ActiveRun = {
+      tracker,
+      abort: aborted.resolve,
+      fail: failed.reject,
+      output,
+      printed: output.cursor(),
+      reported: new ReportedTests(),
+    };
+    this.activeRun = run;
     const runOptions: RunOptions = { acknowledgeSteps: true };
     if (this.options.testNamePattern !== undefined) runOptions.testNamePattern = this.options.testNamePattern;
     if (this.options.timeoutFactor !== undefined) runOptions.timeoutFactor = this.options.timeoutFactor;
+    if (!this.options.pause) runOptions.waitForApp = true;
     const rpc = Promise.resolve(this.script.exports.runTests(this.verbose, runOptions) as Promise<RunSummary>);
     // Suppress unhandled rejection if aborted wins Promise.race.
     rpc.catch(() => {});
 
-    const run = this.activeRun!;
-    let outcome: { summary: RunSummary } | { abort: RunAbort };
+    const onTimeLimit = (): void => this.abortRun({ reason: "timeout", message: (timeLimit!.reason as Error).message }, "running");
+    timeLimit?.addEventListener("abort", onTimeLimit, { once: true });
+    if (timeLimit?.aborted) onTimeLimit();
+
+    let outcome: { summary: RunSummary } | AbortedAgent;
     try {
-      outcome = await Promise.race([rpc.then((summary) => ({ summary })), aborted.then((abort) => ({ abort }))]);
+      outcome = await Promise.race([rpc.then((summary) => ({ summary })), aborted.promise, failed.promise]);
     } catch (error) {
       if (this.crashReportTimer !== undefined) {
-        outcome = { abort: await aborted };
+        outcome = await aborted.promise;
       } else {
         // The load-time "error" message can arrive after script.load() resolved, once runTests() fails.
         this.endRun();
-        throw this.startError ?? sanitizeErrorMessage(error);
+        throw this.startError ?? readableError(error);
       }
+    } finally {
+      timeLimit?.removeEventListener("abort", onTimeLimit);
     }
     this.endRun();
     this.completed = "summary" in outcome;
 
     if ("abort" in outcome) {
-      return await this.finishAbortedRun(tracker, outcome.abort, run);
+      return await this.finishAbortedRun(outcome, run);
     }
     if (this.startError !== undefined) {
       throw this.startError;
     }
-    if (!isRunSummary(outcome.summary)) {
-      throw new Error("The agent's runTests() returned a malformed run summary");
-    }
-    const summary = escapeControlCharsDeep(outcome.summary);
-    const summaryOutput = output.cursor();
-    for (const suite of summary.testSuitesResults) {
-      if (suite.testResult !== undefined) resolveLocations(suite.testResult, this.projectRoot());
-      summaryOutput.attachSuite(suite);
-    }
+    const summary = this.readSummary(outcome.summary, run);
     if (!this.resumed) {
-      await this.resumeTarget().catch((error: unknown) => logger.warn(`Failed to resume the target: ${(error as Error).message}`));
+      const resumed = this.resumeTarget().catch((error: unknown) => logger.warn(`Failed to resume the target: ${(error as Error).message}`));
+      await settlesWithin(resumed, CLEANUP_TIMEOUT_MS);
     }
     return summary;
+  }
+
+  private readSummary(received: unknown, run: ActiveRun): RunSummary {
+    if (!isRunSummary(received)) {
+      throw new Error("The agent's runTests() returned a malformed run summary");
+    }
+    let summary: RunSummary;
+    try {
+      summary = escapeControlCharsDeep(received);
+    } catch (error) {
+      throw unusableMessage(error);
+    }
+    run.output.finishAll();
+    const cursor = run.output.cursor();
+    const reportedNames = this.results.map((suite) => suite.name);
+    for (const suite of summary.testSuitesResults) {
+      if (suite.testResult !== undefined) resolveLocations(suite.testResult, this.projectRoot());
+      cursor.attachSuite(suite);
+      const index = reportedNames.indexOf(suite.name);
+      if (index === -1) this.reportSuite(suite, run.reported);
+      else reportedNames.splice(index, 1);
+    }
+    const errorSuites = cursor.unattachedErrors();
+    for (const suite of errorSuites) this.reportSuite(suite, run.reported);
+    const testSuitesResults = [...summary.testSuitesResults, ...errorSuites];
+    return { ...summary, ...countSuites(testSuitesResults), testSuitesResults };
   }
 
   private endRun(): void {
@@ -298,31 +341,28 @@ export class TestRunner {
     }
   }
 
-  private abortRun(abort: RunAbort): void {
-    this.activeRun?.abort(abort);
+  private abortRun(abort: RunAbort, agent: AbortedAgent["agent"]): void {
+    this.activeRun?.abort({ abort, agent });
   }
 
-  private async finishAbortedRun(
-    tracker: RunTracker,
-    abort: RunAbort,
-    run: { output: TestOutputCollector; printed: OutputCursor; reported: ReportedTests },
-  ): Promise<RunSummary> {
-    const { summary, synthesizedSuites } = tracker.abort(abort);
+  private async finishAbortedRun({ abort, agent }: AbortedAgent, run: ActiveRun): Promise<RunSummary> {
+    this.ignoresAgent = true;
     run.output.finishAll();
-    for (const suite of synthesizedSuites) {
-      run.printed.attachSuite(suite);
-      this.reportSuite(suite, run.reported);
-    }
+    const { summary, synthesizedSuites } = run.tracker.abort(abort, (suite) => run.printed.attachSuite(suite));
+    const errorSuites = run.printed.unattachedErrors();
+    for (const suite of [...synthesizedSuites, ...errorSuites]) this.reportSuite(suite, run.reported);
     logger.error(`Run aborted: ${abort.message}`);
 
     // Skip script.unload(): a dead or blocked GumJS thread cannot unload or host another script.
-    if (abort.reason === "timeout") {
+    if (agent === "blocked") {
       await this.leaveBlockedTarget();
-    } else {
+    } else if (agent === "gone") {
       this.forgetSession();
       this.lost = true;
+    } else {
+      await this.resumePausedTarget();
     }
-    return summary;
+    return { ...summary, ...addCounts(summary, countSuites(errorSuites)), testSuitesResults: [...summary.testSuitesResults, ...errorSuites] };
   }
 
   private onDetached(reason: SessionDetachReason, crash: Crash | null): void {
@@ -335,17 +375,18 @@ export class TestRunner {
     this.lost = true;
     this.detachMessage = message;
     this.pendingStart?.reject(this.goneError());
-    this.abortRun({ reason: "crashed", message });
+    this.abortRun({ reason: "crashed", message }, "gone");
   }
 
   private armWatchdog(timeoutMs: number): void {
     this.clearWatchdog();
     const waitMs = Math.min(timeoutMs + (this.options.watchdogGraceMs ?? DEFAULT_WATCHDOG_GRACE_MS), MAX_TIMER_MS);
     this.watchdog = setTimeout(() => {
-      this.abortRun({
+      const abort: RunAbort = {
         reason: "timeout",
         message: `the agent did not respond within ${waitMs}ms of starting a step with a ${timeoutMs}ms timeout; its JavaScript thread is blocked (e.g. a synchronous endless loop or a native call that never returns)`,
-      });
+      };
+      this.abortRun(abort, "blocked");
     }, waitMs);
   }
 
@@ -380,11 +421,18 @@ export class TestRunner {
   }
 
   async dispose({ kill = false }: { kill?: boolean } = {}): Promise<void> {
+    this.activeRun?.fail(new Error("The run was ended before its tests were over"));
     this.endRun();
-    await this.closeSession(this.unloadTimeoutMs, (message) => logger.warn(message));
+    const killsTarget = kill && this.target.wasSpawned;
+    if (killsTarget && !this.completed && this.session !== undefined) {
+      // Nothing needs to be reverted in a target that ends, and an agent in the middle of a run may be blocked.
+      await this.leaveTarget();
+      return;
+    }
+    await this.closeSession(killsTarget ? CLEANUP_TIMEOUT_MS : this.unloadTimeoutMs, (message) => logger.warn(message));
     if (!kill) {
       await this.resumePausedTarget();
-    } else if (this.target.wasSpawned) {
+    } else if (killsTarget) {
       await settlesWithin(this.device.kill(this.target.pid), CLEANUP_TIMEOUT_MS);
     }
   }
@@ -417,6 +465,12 @@ export class TestRunner {
 
   // Frida can only unload from and detach a target with a blocked agent thread once the target is gone.
   private async leaveBlockedTarget(): Promise<void> {
+    const consequence = this.target.wasSpawned ? "killing the target" : "leaving it in the target, which may not work properly until it is restarted";
+    logger.warn(`The agent can't be unloaded: ${consequence}`);
+    await this.leaveTarget();
+  }
+
+  private async leaveTarget(): Promise<void> {
     const { session } = this;
     this.forgetSession();
     this.lost = true;
@@ -424,9 +478,29 @@ export class TestRunner {
     if (session !== undefined) await settlesWithin(session.detach(), CLEANUP_TIMEOUT_MS);
   }
 
-  private onMessage(script: Script, message: Message, _data: Buffer | null): void {
+  // Runs in a callback of Frida, where an error would end Node before anything is cleaned up.
+  private handleAgentData(handle: () => void): void {
+    if (this.ignoresAgent) return;
+    try {
+      handle();
+    } catch (error) {
+      const failure = unusableMessage(error);
+      this.fatalError ??= failure;
+      this.activeRun?.fail(failure);
+    }
+  }
+
+  private onErrorMessage({ description, stack }: { description?: unknown; stack?: unknown }): void {
+    const safeDescription = typeof description === "string" ? escapeControlChars(description) : "unknown error";
+    const safeStack = typeof stack === "string" ? resolveStack(escapeControlChars(stack), this.projectRoot()) : undefined;
+    const run = this.activeRun;
+    if (run?.tracker.hasStarted) run.output.recordError(run.tracker.currentStep, callbackError(safeDescription, safeStack));
+    else this.fatalError = new Error(safeStack ?? safeDescription);
+  }
+
+  private onMessage(script: Script, message: Message): void {
     if (message.type === "error") {
-      this.fatalError = new Error(escapeControlChars(String(message.stack ?? message.description)));
+      this.onErrorMessage(message);
       return;
     }
 
@@ -436,7 +510,7 @@ export class TestRunner {
       if (isAgentMessageType(type)) {
         logger.warn(`Ignoring a malformed "${type}" message from the agent.`);
       } else if (this.verbose) {
-        logger.info(`Ignoring non-agent message: ${JSON.stringify(received)}`);
+        logger.info(`Ignoring non-agent message: ${printable(received)}`);
       }
       return;
     }
@@ -445,12 +519,10 @@ export class TestRunner {
     this.resolvePayloadLocations(payload);
 
     if (this.activeRun) {
-      if (payload.type === "test-finished") {
-        const output = this.activeRun.output.finish(payload.path);
-        if (output !== undefined) payload.result.output = output;
-      }
       this.activeRun.tracker.onMessage(payload);
+      if (payload.type === "test-finished") this.activeRun.output.finish(payload.path, payload.result);
       if (payload.type === "step-started") {
+        this.activeRun.output.startStep(payload);
         this.armWatchdog(payload.timeoutMs);
         const ack: HostMessage = { type: "step-ack" };
         script.post(ack);
@@ -495,13 +567,24 @@ export class TestRunner {
   private reportSuite(suite: TestSuiteResult, reported: ReportedTests | undefined): void {
     if (this.options.onEvent !== undefined && suite.testResult !== undefined) {
       for (const { path, result } of leavesOf(suite.testResult)) {
-        if (reported?.take(path)) continue;
+        if (didRun(result) && reported?.take(path)) continue;
         this.emit({ type: "test", suite: suite.name, path, result });
       }
     }
     (this.options.printSuite ?? printTestSuiteResult)(suite);
     this.results.push(suite);
     this.emit({ type: "suite", result: suite });
+  }
+
+  private onLogMessage(level: unknown, text: unknown, print: (level: LogLevel, text: string) => void): void {
+    if (typeof level !== "string" || typeof text !== "string") {
+      logger.warn("Ignoring a malformed log message from the agent.");
+      return;
+    }
+    const safeLevel = escapeControlChars(level) as LogLevel;
+    const safeText = escapeControlChars(text);
+    this.onLog(safeLevel, safeText);
+    if (this.options.printOutput !== false) print(safeLevel, safeText);
   }
 
   private onLog(level: LogLevel, text: string): void {
@@ -544,9 +627,22 @@ export class TestRunner {
   }
 }
 
-function sanitizeErrorMessage(error: unknown): unknown {
-  if (error instanceof Error) error.message = escapeControlChars(error.message);
-  return error;
+function unusableMessage(error: unknown): Error {
+  return new Error(`The agent sent a message that frida-test can't process: ${(error as Error).message}`);
+}
+
+function printable(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch (error) {
+    return `(${(error as Error).message})`;
+  }
+}
+
+// Frida copies the properties of an error in the agent, which can be anything.
+function readableError(error: unknown): Error {
+  const message: unknown = (error as { message?: unknown } | undefined)?.message;
+  return new Error(typeof message === "string" ? escapeControlChars(message) : "The agent's runTests() failed with an unreadable error");
 }
 
 class ReportedTests {
@@ -564,10 +660,4 @@ class ReportedTests {
     this.counts.set(key, count - 1);
     return true;
   }
-}
-
-function leavesOf(result: TestResult, parentPath: readonly string[] = []): { path: string[]; result: TestResult }[] {
-  const path = [...parentPath, result.name];
-  if (result.children === undefined) return [{ path, result }];
-  return result.children.flatMap((child) => leavesOf(child, path));
 }

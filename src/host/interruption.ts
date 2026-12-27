@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { logger } from "./logger.js";
 
 const EXIT_CODES = { SIGINT: 130, SIGTERM: 143 } as const;
@@ -8,9 +9,16 @@ export class Interrupted extends Error {
   constructor(
     message: string,
     readonly exitCode: number,
+    readonly canBeReported: boolean = true,
   ) {
     super(message);
   }
+}
+
+// frida-compile blocks the event loop, so a signal that ended it is only delivered once the loop has polled again.
+export async function letSignalsArrive(): Promise<void> {
+  await nextTurn();
+  await nextTurn();
 }
 
 export class Interruption {
@@ -37,6 +45,8 @@ export class Interruption {
     process.stdout.on("error", (error) => this.onOutputError(error));
     // Nothing can be reported without stderr, but the results still go to stdout and the report.
     process.stderr.on("error", () => {});
+    // Data of the target can make a callback of Frida throw, where nothing else can catch it.
+    process.on("uncaughtException", (error) => this.onUnexpectedError(error));
   }
 
   onSignal(name: keyof typeof EXIT_CODES): void {
@@ -53,7 +63,11 @@ export class Interruption {
   }
 
   onOutputError(error: Error): void {
-    this.abort(new Interrupted(`Can't write to stdout: ${error.message}`, 1));
+    this.abort(new Interrupted(`Can't write to stdout: ${error.message}`, 1, false));
+  }
+
+  onUnexpectedError(error: unknown): void {
+    this.abort(new Interrupted(`Unexpected error: ${error instanceof Error ? error.message : String(error)}`, 1));
   }
 
   private abort(reason: Interrupted): void {

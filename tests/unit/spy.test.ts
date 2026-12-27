@@ -174,6 +174,14 @@ describe("mocks", () => {
     expect(Mocked.mock.instances[0]).toBe(instance);
   });
 
+  it("keep the results of recursive calls in order after mockClear() too", () => {
+    const mock: Mock = fn((n: number): unknown => (n === 0 ? 0 : [n, mock(n - 1)][0]));
+    mock(2);
+    mock.mockClear();
+    mock(1);
+    expect(mock.mock.results.map(({ value }) => value)).toEqual([1, 0]);
+  });
+
   it("keep the results in the order of the calls when a call makes others", () => {
     const mock: Mock = fn((n: number): unknown => {
       if (n === 0) throw new Error("end");

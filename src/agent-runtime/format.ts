@@ -188,17 +188,41 @@ const FRIDA_RECORD_FIELDS = {
   Instruction: ["address", "next", "size", "mnemonic", "opStr", "operands", "regsAccessed", "regsRead", "regsWritten", "groups"],
 } as const;
 
+const isNativeFunction = (value: unknown): boolean =>
+  typeof value === "function" && Function.prototype.toString.call(value).includes("[native code]");
+
+// Unlike for a class of the project, all functions of the prototype are native.
+export function isNativePrototype(prototype: object): boolean {
+  if (Object.hasOwn(prototype, "constructor")) return isNativeFunction((prototype as { constructor: unknown }).constructor);
+  const functions = Object.getOwnPropertyNames(prototype)
+    .map((name) => Object.getOwnPropertyDescriptor(prototype, name)!)
+    .map((descriptor): unknown => descriptor.get ?? descriptor.value)
+    .filter((value) => typeof value === "function");
+  return functions.length > 0 && functions.every(isNativeFunction);
+}
+
+// The registers of a CPU context, which QuickJS exposes as getters of a prototype whose class has no name. On V8 they are keys.
+function cpuRegisters(obj: object): string[] {
+  const prototype = Object.getPrototypeOf(obj) as object | null;
+  if (prototype === null || prototype === Object.prototype) return [];
+  const isRegister = (name: string): boolean => isNativeFunction(Object.getOwnPropertyDescriptor(prototype, name)?.get);
+  if (!isRegister("pc") || !isRegister("sp") || Object.keys(obj).length > 0) return [];
+  return Object.getOwnPropertyNames(prototype).filter(isRegister);
+}
+
+const pickFields = (obj: object, names: readonly string[]): Record<string, unknown> =>
+  Object.fromEntries(names.map((name) => [name, (obj as Record<string, unknown>)[name]]));
+
 export function fridaRecord(obj: object): { type: string; fields: Record<string, unknown> } | undefined {
   const g = globalThis as Record<string, unknown>;
   for (const [type, names] of Object.entries(FRIDA_RECORD_FIELDS)) {
     const ctor = g[type];
     if (typeof ctor !== "function" || !(obj instanceof (ctor as abstract new (...args: never[]) => unknown))) continue;
-    const record = obj as Record<string, unknown>;
-    const fields: Record<string, unknown> = {};
-    for (const name of names) if (name in obj) fields[name] = record[name];
-    return { type, fields };
+    const present = names.filter((name) => name in obj);
+    return { type, fields: pickFields(obj, present) };
   }
-  return undefined;
+  const registers = cpuRegisters(obj);
+  return registers.length === 0 ? undefined : { type: "CpuContext", fields: pickFields(obj, registers) };
 }
 
 export type BridgeObjectKind = "java-object" | "java-class" | "objc";
@@ -226,7 +250,7 @@ function formatFridaValue(obj: object): string | undefined {
   return undefined;
 }
 
-function safely<T>(read: () => T): T | undefined {
+export function safely<T>(read: () => T): T | undefined {
   try {
     return read();
   } catch {

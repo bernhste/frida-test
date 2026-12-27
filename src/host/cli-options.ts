@@ -185,6 +185,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
       timeout: { type: "string", short: "t", default: "600" },
       "timeout-factor": { type: "string" },
       "keep-bundle": { type: "boolean", short: "k", default: false },
+      "allow-imports-from": { type: "string", multiple: true, default: [] },
       isolate: { type: "boolean", default: false },
       grep: { type: "string", short: "g" },
       reporter: { type: "string" },
@@ -355,7 +356,7 @@ export function parseCliOptions(args: string[], env: CliEnv = {}): CliOptions {
     watch: values.watch,
     isolate: values.isolate,
     reporter,
-    bundle: { keep: values["keep-bundle"] },
+    bundle: { keep: values["keep-bundle"], allowImportsFrom: values["allow-imports-from"] },
     runner: {
       runtime,
       pause: values.pause,

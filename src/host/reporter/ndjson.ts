@@ -13,7 +13,7 @@ export type NdjsonRecord =
   | { type: "error"; message: string };
 
 export class NdjsonReporter {
-  private readonly decoders = new Map<string, StringDecoder>();
+  private readonly decoders = new Map<string, { pid: number; fd: number; decoder: StringDecoder }>();
 
   constructor(private readonly write: (line: string) => void = (line) => process.stdout.write(line)) {}
 
@@ -46,20 +46,28 @@ export class NdjsonReporter {
   }
 
   runEnd(summary: RunSummary): void {
+    this.flushTargetOutput();
     const { testSuitesResults: _suites, ...counts } = summary;
     this.record({ type: "run-end", ...counts });
   }
 
   error(error: unknown): void {
+    this.flushTargetOutput();
     this.record({ type: "error", message: error instanceof Error ? error.message : String(error) });
   }
 
   targetOutput(pid: number, fd: number, data: Buffer): void {
     const key = `${pid}:${fd}`;
-    const decoder = this.decoders.get(key) ?? new StringDecoder("utf8");
-    this.decoders.set(key, decoder);
+    const { decoder } = this.decoders.get(key) ?? { decoder: new StringDecoder("utf8") };
+    this.decoders.set(key, { pid, fd, decoder });
     // Frida signals EOF with an empty buffer.
     const text = data.length === 0 ? decoder.end() : decoder.write(data);
     if (text !== "") this.record({ type: "target-output", pid, fd, text });
+  }
+
+  // A program that is still running or was killed doesn't end its streams.
+  private flushTargetOutput(): void {
+    for (const { pid, fd } of this.decoders.values()) this.targetOutput(pid, fd, Buffer.alloc(0));
+    this.decoders.clear();
   }
 }

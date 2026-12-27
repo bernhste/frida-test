@@ -6,32 +6,30 @@ Full pages: [Writing Tests](https://github.com/bernhste/frida-test/blob/main/doc
 
 - `describe(name, fn)`: a suite. Can be nested to any depth.
 - `it(name, fn, timeoutMs?)` or `test(...)`: a test, synchronous or `async`.
-- `beforeAll` / `afterAll`: once per `describe()`, or once per file at the top level.
+- `beforeAll` / `afterAll`: once per `describe()`, or once per file at the top level. Hooks at the top level of a module that test files import (`setup.ts`) apply to all files.
 - `beforeEach` / `afterEach`: around every test of the same and nested `describe()` blocks. `beforeEach` runs outer to inner, `afterEach` inner to outer.
 - `describe.skip`, `it.skip`: registered, reported as `skipped`.
 - `describe.only`, `it.only`: only these run, **across all files of the run**. For debugging only.
 
 The full name of a test is the names of its `describe()` blocks and its own, joined by spaces. `-g <regex>` matches it case-insensitively.
 
-When a `describe()` or its `beforeAll` throws, all its tests fail with it.
+When a `describe()` or its `beforeAll` throws, all its tests fail with it. A test file or `describe()` without any test fails, and so does a call of `describe()`, `it()` or a hook after the run has started.
 
 ## Java Code on Android
 
-A spawned app isn't ready when the first test starts. Until then `Java.perform()` only queues its callback and returns, and an error thrown in it never reaches the test. Wait once in `beforeAll`, and use `Java.use()` directly in the tests:
+Import the bridge and use `Java.use()` directly in the tests, without `Java.perform()`:
 
 ```typescript
 import Java from "frida-java-bridge";
 
 describe("Activity", () => {
-  beforeAll(() => new Promise<void>((resolve) => Java.perform(() => resolve())));
-
   it("knows its class name", () => {
     expect(Java.use("android.app.Activity").$className).toBe("android.app.Activity");
   });
 });
 ```
 
-Never put `describe()` or `it()` into `Java.perform()`: such tests are registered too late and never run.
+`frida-test` waits until the app can run Java code before the tests start. With `--pause` it doesn't: call `Java.perform()` after `fridaTest.resume()`.
 
 ## Matchers
 
@@ -94,4 +92,4 @@ When the target already runs, `fridaTest.resume()` resolves right away.
 
 ## Timeouts
 
-A test or hook that doesn't settle within 5 seconds fails. The third argument of `it()` sets another limit for one test. `--timeout-factor <n>` multiplies all of these limits for a slow machine, but not a test's own waiting loops. The limit can only fire while the agent's thread is free: a test that blocks the thread is reported by the host as timed out, and ends the run (see [results](./results.md#aborted-runs)).
+A test or hook that doesn't settle within 5 seconds fails, also one that blocks for longer and then returns. The third argument of `it()` sets another limit for one test. `--timeout-factor <n>` multiplies all of these limits for a slow machine, but not a test's own waiting loops. The limit can only fire while the agent's thread is free: a test that blocks the thread is reported by the host as timed out, and ends the run (see [results](./results.md#aborted-runs)).

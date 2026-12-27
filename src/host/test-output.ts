@@ -1,5 +1,7 @@
 import path from "node:path";
-import type { OutputEntry, SourceLocation, StepKind, TestResult, TestSuiteResult } from "./protocol.js";
+import { CallbackErrors, withCallbackErrors } from "./callback-errors.js";
+import type { OutputEntry, SourceLocation, StepKind, TestError, TestResult, TestSuiteResult } from "./protocol.js";
+import { didRun } from "./result-tree.js";
 
 export const MAX_OUTPUT_ENTRIES_PER_TEST = 1000;
 
@@ -28,34 +30,99 @@ export function resolveStack(stack: string, projectRoot: string, cwd?: string): 
 
 const keyOf = (testPath: readonly string[]): string => JSON.stringify(testPath);
 
+interface Step {
+  step: StepKind;
+  path: readonly string[];
+  location?: SourceLocation;
+}
+
+interface TestRecord {
+  output: OutputEntry[];
+  droppedOutput: number;
+  errors?: CallbackErrors;
+}
+
+type HookKind = "beforeAll" | "afterAll";
+const HOOKS: readonly HookKind[] = ["beforeAll", "afterAll"];
+
+// The hooks of one describe(), or of the top level, whose path is empty.
+interface HookRecord {
+  location?: SourceLocation;
+  started: Set<StepKind>;
+  errors: Partial<Record<HookKind, CallbackErrors>>;
+}
+
+const OUTSIDE_OF_TESTS = "(outside of a test)";
+
+const isSamePlace = (a: SourceLocation | undefined, b: SourceLocation | undefined): boolean =>
+  a === undefined || b === undefined || (a.file === b.file && a.line === b.line && a.column === b.column);
+
+function attachRecord(result: TestResult, { output, errors }: TestRecord): void {
+  if (output.length > 0) result.output = output;
+  if (errors !== undefined) fail(result, errors);
+}
+
+function fail(result: TestResult, errors: CallbackErrors): void {
+  result.status = "failed";
+  result.error = withCallbackErrors(result.error, errors);
+}
+
 export class TestOutputCollector {
-  private readonly running = new Map<string, { entries: OutputEntry[]; dropped: number }>();
-  private readonly finished = new Map<string, OutputEntry[][]>();
+  private readonly running = new Map<string, TestRecord>();
+  private readonly finished = new Map<string, TestRecord[]>();
+  private readonly hooks = new Map<string, HookRecord[]>();
+  private readonly errors: { name: string; errors: CallbackErrors }[] = [];
+  private outside?: CallbackErrors;
+  private lastStep?: Step;
+
+  startStep(step: Step): void {
+    const { lastStep } = this;
+    this.lastStep = step;
+    if (TEST_STEPS.has(step.step)) return;
+    const key = keyOf(step.path);
+    const records = this.hooks.get(key) ?? [];
+    this.hooks.set(key, records);
+    const last = records.at(-1);
+    const isNextHook = lastStep?.step === step.step && keyOf(lastStep.path) === key;
+    const endsLast = step.step === "afterAll" && last?.started.has("afterAll") === false;
+    if (last !== undefined && isSamePlace(last.location, step.location) && (isNextHook || endsLast)) last.started.add(step.step);
+    else records.push({ location: step.location, started: new Set([step.step]), errors: {} });
+  }
 
   record(step: StepKind, testPath: readonly string[], entry: OutputEntry): void {
     if (!TEST_STEPS.has(step)) return;
-    const key = keyOf(testPath);
-    let buffer = this.running.get(key);
-    if (buffer === undefined) {
-      buffer = { entries: [], dropped: 0 };
-      this.running.set(key, buffer);
-    }
-    if (buffer.entries.length < MAX_OUTPUT_ENTRIES_PER_TEST) buffer.entries.push(entry);
-    else buffer.dropped++;
+    const test = this.runningTest(testPath);
+    if (test.output.length < MAX_OUTPUT_ENTRIES_PER_TEST) test.output.push(entry);
+    else test.droppedOutput++;
   }
 
-  finish(testPath: readonly string[]): OutputEntry[] | undefined {
-    const key = keyOf(testPath);
-    const buffer = this.running.get(key);
-    this.running.delete(key);
-    const entries = buffer === undefined ? [] : [...buffer.entries];
-    if (buffer !== undefined && buffer.dropped > 0) {
-      entries.push({ level: "info", text: `… ${buffer.dropped} more line(s) not kept` });
+  recordError(step: Step | undefined, error: TestError): void {
+    if (step === undefined) {
+      this.outside ??= this.newErrors(OUTSIDE_OF_TESTS);
+      this.outside.add(error);
+      return;
     }
+    if (TEST_STEPS.has(step.step)) {
+      const test = this.runningTest(step.path);
+      test.errors ??= this.newErrors(step.path.join(" \u203a "));
+      test.errors.add(error);
+      return;
+    }
+    const hook = step.step as HookKind;
+    const record = this.hooks.get(keyOf(step.path))!.at(-1)!;
+    record.errors[hook] ??= this.newErrors([...step.path, `${hook} hook`].join(" \u203a "));
+    record.errors[hook].add(error);
+  }
+
+  finish(testPath: readonly string[], result?: TestResult): void {
+    const key = keyOf(testPath);
+    const test = this.running.get(key) ?? { output: [], droppedOutput: 0 };
+    this.running.delete(key);
+    if (test.droppedOutput > 0) test.output.push({ level: "info", text: `… ${test.droppedOutput} more line(s) not kept` });
     const queue = this.finished.get(key) ?? [];
-    queue.push(entries);
+    queue.push(test);
     this.finished.set(key, queue);
-    return entries.length > 0 ? entries : undefined;
+    if (result !== undefined) attachRecord(result, test);
   }
 
   finishAll(): void {
@@ -63,31 +130,102 @@ export class TestOutputCollector {
   }
 
   cursor(): OutputCursor {
-    return new OutputCursor(this.finished);
+    return new OutputCursor(this.finished, this.hooks, this.errors);
+  }
+
+  private runningTest(testPath: readonly string[]): TestRecord {
+    const key = keyOf(testPath);
+    const test = this.running.get(key) ?? { output: [], droppedOutput: 0 };
+    this.running.set(key, test);
+    return test;
+  }
+
+  private newErrors(name: string): CallbackErrors {
+    const errors = new CallbackErrors();
+    this.errors.push({ name, errors });
+    return errors;
   }
 }
 
 export class OutputCursor {
   private readonly taken = new Map<string, number>();
+  private readonly takenHooks = new Set<HookRecord>();
+  private readonly attached = new Set<CallbackErrors>();
 
-  constructor(private readonly finished: ReadonlyMap<string, OutputEntry[][]>) {}
+  constructor(
+    private readonly finished: ReadonlyMap<string, TestRecord[]>,
+    private readonly hooks: ReadonlyMap<string, HookRecord[]>,
+    private readonly errors: readonly { name: string; errors: CallbackErrors }[],
+  ) {}
 
-  attach(result: TestResult, parentPath: readonly string[] = []): void {
-    const testPath = [...parentPath, result.name];
-    if (result.children !== undefined) {
-      for (const child of result.children) this.attach(child, testPath);
-      return;
-    }
-    const key = keyOf(testPath);
-    const index = this.taken.get(key) ?? 0;
-    const entries = this.finished.get(key)?.[index];
-    if (entries === undefined) return;
-    this.taken.set(key, index + 1);
-    if (entries.length > 0) result.output = entries;
+  // Returns whether an error of a callback made the result fail.
+  attach(result: TestResult, parentPath: readonly string[] = []): boolean {
+    const path = [...parentPath, result.name];
+    if (result.children === undefined) return didRun(result) && this.attachToTest(result, keyOf(path));
+    let failed = false;
+    for (const child of result.children) failed = this.attach(child, path) || failed;
+    if (result.status !== "skipped") failed = this.attachToDescribe(result, result.children, keyOf(path)) || failed;
+    if (failed) result.status = "failed";
+    return failed;
   }
 
   attachSuite(suite: TestSuiteResult): void {
-    if (suite.testResult !== undefined) this.attach(suite.testResult);
+    const { testResult } = suite;
+    if (testResult === undefined) return;
+    let failed = this.attach(testResult);
+    for (const { errors, location } of this.hooks.get(keyOf([])) ?? []) {
+      for (const hook of HOOKS) {
+        const hookErrors = errors[hook];
+        const isItsSuite = suite.name === `${hook} hook` || suite.name === `${hook} hook of ${location?.file}`;
+        if (!isItsSuite || testResult.children !== undefined || hookErrors === undefined || this.attached.has(hookErrors)) continue;
+        this.attached.add(hookErrors);
+        fail(testResult, hookErrors);
+        failed = true;
+      }
+    }
+    if (failed) suite.status = "failed";
+  }
+
+  // Suites for the errors that belong to no result of the suites that were attached so far.
+  unattachedErrors(): TestSuiteResult[] {
+    return this.errors
+      .filter(({ errors }) => !this.attached.has(errors))
+      .map(({ name, errors }) => {
+        const testResult: TestResult = { name, status: "failed", durationMs: 0 };
+        fail(testResult, errors);
+        return { name, status: "failed", testResult };
+      });
+  }
+
+  private attachToTest(result: TestResult, key: string): boolean {
+    const index = this.taken.get(key) ?? 0;
+    const record = this.finished.get(key)?.[index];
+    if (record === undefined) return false;
+    this.taken.set(key, index + 1);
+    attachRecord(result, record);
+    if (record.errors === undefined) return false;
+    this.attached.add(record.errors);
+    return true;
+  }
+
+  private attachToDescribe(result: TestResult, children: TestResult[], key: string): boolean {
+    const record = this.hooks.get(key)?.find((hooks) => !this.takenHooks.has(hooks) && isSamePlace(hooks.location, result.location));
+    if (record === undefined) return false;
+    this.takenHooks.add(record);
+    for (const hook of HOOKS) {
+      const errors = record.errors[hook];
+      if (errors === undefined) continue;
+      const name = `${hook} hook`;
+      let failedHook = children.find((child) => child.name === name && child.children === undefined && child.status === "failed");
+      if (failedHook === undefined) {
+        failedHook = { name, status: "failed", durationMs: 0 };
+        if (hook === "beforeAll") children.unshift(failedHook);
+        else children.push(failedHook);
+      }
+      fail(failedHook, errors);
+      this.attached.add(errors);
+    }
+    return HOOKS.some((hook) => record.errors[hook] !== undefined);
   }
 }
 

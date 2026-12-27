@@ -1,4 +1,15 @@
 /// <reference types="../../../src/agent-runtime/globals.d.ts" />
+const counted = globalThis as { testsOfHooksFile?: number };
+beforeEach(() => {
+  counted.testsOfHooksFile = (counted.testsOfHooksFile ?? 0) + 1;
+});
+
+describe("Hooks at the top level of a file", () => {
+  it("run for its tests", () => {
+    expect(counted.testsOfHooksFile).toBe(1);
+  });
+});
+
 describe("Hooks", () => {
   describe("beforeEach / afterEach", () => {
     let counter = 0;

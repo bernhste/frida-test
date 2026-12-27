@@ -43,6 +43,8 @@ export type StepKind = "test" | "beforeEach" | "afterEach" | "beforeAll" | "afte
 export interface PlannedSuite {
   name: string;
   tests: number;
+  // How many of the tests .skip, an .only elsewhere or the name filter skips.
+  skipped?: number;
 }
 
 export type AgentMessage =
@@ -128,7 +130,7 @@ export function isTestSuiteResult(value: unknown): value is TestSuiteResult {
 }
 
 function isPlannedSuite(value: unknown): value is PlannedSuite {
-  return isRecord(value) && isString(value.name) && isCount(value.tests);
+  return isRecord(value) && isString(value.name) && isCount(value.tests) && (value.skipped === undefined || isCount(value.skipped));
 }
 
 export function isAgentMessage(value: unknown): value is AgentMessage {
@@ -182,6 +184,8 @@ export interface RunOptions {
   acknowledgeSteps?: boolean;
   testNamePattern?: string;
   timeoutFactor?: number;
+  // Wait until an Android app can run Java code before the tests are collected.
+  waitForApp?: boolean;
 }
 
 export interface RunAbort {

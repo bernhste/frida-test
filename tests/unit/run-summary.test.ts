@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import type { RunSummary } from "../../src/host/protocol.js";
-import { failedFileSummary, mergeRunSummaries } from "../../src/host/run-summary.js";
+import { failedFileSummary, mergeRunSummaries, notRunFileSummary } from "../../src/host/run-summary.js";
 
 const suite = (name: string) => ({ name, status: "passed" as const });
 
@@ -27,6 +27,20 @@ describe("mergeRunSummaries", () => {
     ]);
     expect(merged.incomplete).toBe(5);
     expect(merged.aborted).toEqual({ reason: "crashed", message: "first" });
+  });
+});
+
+describe("notRunFileSummary", () => {
+  it("reports the file as one test that didn't run, of an aborted run", () => {
+    expect(notRunFileSummary("a.test.ts", new Error("timed out"))).toMatchObject({
+      total: 1,
+      failed: 1,
+      incomplete: 1,
+      aborted: { reason: "timeout", message: "timed out" },
+      testSuitesResults: [
+        { name: "a.test.ts", status: "failed", testResult: { failureReason: "incomplete", error: { message: "Not run: timed out" } } },
+      ],
+    });
   });
 });
 

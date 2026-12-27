@@ -60,11 +60,13 @@ describe("ClassLoader", () => {
 
 - **All files share one agent and one process.** State that one file leaves behind (hooks, patched memory, app state) is visible to the next. Undo it in `afterEach`/`afterAll` (`Interceptor.detachAll()`, `spy.mockRestore()`), or run with `--isolate`.
 - **Never leave `.only` in a file.** It applies to all files of the run: every other test is skipped. To run some tests, use `-g <regex>`.
-- **A test or hook has 5 seconds**, unless `it()` gets a timeout in milliseconds as third argument. Don't raise it to hide a hang.
+- **A test or hook has 5 seconds**, also when it blocks, unless `it()` gets a timeout in milliseconds as third argument. Don't raise it to hide a hang.
 - **Don't block the agent's thread** (a synchronous endless loop, a native call that never returns): the run ends there and the tests after it are not run.
-- **Await every promise**, also assertions: `await expect(promise).resolves...` and `.rejects...`. What fails in a promise that nobody awaits is lost, and the test passes.
-- **Call `describe()` and `it()` while the file loads**, never in a callback such as `Java.perform()`: tests that are registered later never run, and the run still passes.
-- **Wait for a spawned Android app** once in `beforeAll`, and use `Java.use()` in the tests without `Java.perform()` (see [writing tests](./references/writing-tests.md#java-code-on-android)). Otherwise a test can pass before its assertions ran.
+- **Await every promise**, also assertions: `await expect(promise).resolves...` and `.rejects...`. What fails in another promise that nobody awaits is lost, and the test passes.
+- **Wait for callbacks.** An error that a callback throws fails the test that is running at that time. A callback that never runs fails nothing: record its calls with `fridaTest.fn()` and check them.
+- **Call `describe()` and `it()` while the file loads**, not in a test or a timer. Later calls fail the run.
+- **Every test file and `describe()` needs a test.** Use `describe.skip` for tests that the target can't run, not an `if` around them.
+- **Use `Java.use()` directly in the tests**, without `Java.perform()` (see [writing tests](./references/writing-tests.md#java-code-on-android)).
 - **Skip what the target doesn't have** instead of letting it fail, e.g. `const describeJava = Java.available ? describe : describe.skip;` with the imported `Java`.
 - **A crash of the target is a failed test**, reported for the test that was running. Fix the cause, and use `--isolate` to keep the other files running meanwhile.
 - **QuickJS and V8 differ** in error messages and stack formats. Don't assert on a whole stack, and run with `--runtime qjs` and `--runtime v8` if the agent must work on both.

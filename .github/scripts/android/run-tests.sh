@@ -10,8 +10,6 @@ if [ ! -f "${FRIDA_TEST_CLI:-}" ]; then
   echo "FRIDA_TEST_CLI must be the bin/frida-test.js of the installed package, not '${FRIDA_TEST_CLI:-}'" >&2
   exit 2
 fi
-# In this repository, the import of frida-test/protocol.js in the agent runtime resolves to the repository's own dist/.
-npm run build || exit 1
 
 CLI_CHECKS=(load-error aborted-run reporting)
 # Exceed frida-test's 600s -t so hung teardown still terminates in time to dump logcat below.

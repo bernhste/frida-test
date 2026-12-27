@@ -51,10 +51,8 @@ Update the Matchers and Modifiers tables in [docs/matchers.md](../../../docs/mat
 
 ## 5. Verification Checklist
 
-Because `npm run build` (`tsc -b`) excludes `src/agent-runtime/`, you **must** run `frida-test-compile` to typecheck and bundle the agent runtime against `tests/integration/suites/`:
+`npm run build` leaves `src/agent-runtime/` out, and `frida-test-compile` compiles it without a type check, so that the compiler options of a user's project don't apply to it. `npm run check` does both:
 
-1. Build host artifacts: `npm run build`
-2. Run host unit tests & typecheck: `npm run test:unit && npx tsc -p tests/unit/tsconfig.json`
-3. Compile & typecheck the agent runtime + integration suites:
-   `node ./bin/frida-test-compile.js ./tests/integration/suites -o /tmp/frida-test-agent.js`
-4. If a target device or `frida-server` is reachable, execute the integration suites end-to-end (see the `run-integration-tests` skill).
+1. Run the static checks: `npm run check` (`typecheck-agent` type checks the agent runtime, `compile-suites` compiles it with the integration suites)
+2. Run the unit tests: `npm run test:unit`
+3. If a target device or `frida-server` is reachable, execute the integration suites end-to-end (see the `run-integration-tests` skill).
