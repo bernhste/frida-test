@@ -18,6 +18,8 @@ const WATCHDOG_GRACE_MS = 1000;
 // Well past the watchdog (300ms test timeout + grace) plus cleanup, well short of the 600s default -t.
 const RUN_TIMEOUT_MS = 120_000;
 const ATTACH_ATTEMPTS = 3;
+// Unloading Frida's agent from an app that is still starting can crash the app.
+const APP_START_MS = 2000;
 
 let cliOutput = "";
 
@@ -156,12 +158,12 @@ const cases = [
   [
     "Ctrl+C and SIGTERM end the run and leave the target as the options say",
     async () => {
-      for (const [signal, args, expectedCode, survives] of [
-        ["SIGINT", [], 130, true],
-        ["SIGTERM", ["--kill-on-exit"], 143, false],
-        ["SIGINT", ["--isolate"], 130, false],
+      for (const [signal, args, expectedCode, survives, delayMs] of [
+        ["SIGINT", [], 130, true, APP_START_MS],
+        ["SIGTERM", ["--kill-on-exit"], 143, false, 0],
+        ["SIGINT", ["--isolate"], 130, false, 0],
       ]) {
-        const { code, output, report } = await runInterrupted(signal, args);
+        const { code, output, report } = await runInterrupted(signal, args, { delayMs });
         const run = `${signal} with ${JSON.stringify(args)}`;
         assert.equal(code, expectedCode, run);
         assert.equal(report, undefined, `${run} must not write a report`);
