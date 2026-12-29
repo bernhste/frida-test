@@ -7,7 +7,7 @@ let openInStep: OpenAssertions = new Map();
 // An await, .catch() and Promise.all() all call then(), so an assertion whose then() nobody called isn't awaited.
 class AssertionPromise extends Promise<void> {
   // The promises that then() returns are ordinary ones.
-  static get [Symbol.species](): PromiseConstructor {
+  static override get [Symbol.species](): PromiseConstructor {
     return Promise;
   }
 
